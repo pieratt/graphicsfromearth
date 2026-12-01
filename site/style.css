@@ -8,7 +8,7 @@
   --c-all: #5d6373; --c-img: #3f76a0; --c-shot: #4a9aa8; --c-view: #7a4d7c;
   --alert: #ff3b1f; --lime: #d6ff00;
   --font: "Helvetica Neue", Helvetica, Arial, sans-serif;
-  --u: 64px; /* the module: every block is a whole number of these tall */
+  --u: 64px; --r: 10px; /* the module: every block is a whole number of these tall */
   --side: calc(var(--u) * 4); --pad: 44px; --bar: var(--u);
 }
 * { box-sizing: border-box; }
@@ -269,7 +269,16 @@ html.static .chk, html.static .tabs.pick, html.static .xbtn, html.static .tools,
 html.static .acts button, html.static .panel h3 .quiet, html.static .panel .btn, html.static .batch > header .quiet,
 html.static #stale, html.static #count, html.static .lb-queue { display: none !important; }
 
-/* Publish: quiet when the live site is up to date, lime when there is something to put live. */
-#publish { flex: none; align-self: stretch; margin: 0 -18px 0 0; padding: 0 14px; white-space: nowrap; border: 0; border-radius: 0; background: none; color: var(--mute); font-size: 12px; font-weight: 700; }
+/* Publish sits in the bottom left corner: quiet when the live site is up to date, lime when
+   there is something to put live. */
+#publish { flex: none; align-self: flex-start; height: 44px; margin: 0 0 1px 1px; padding: 0 16px; border: 0; border-radius: var(--r); background: none; color: var(--mute); font-size: 12px; font-weight: 700; white-space: nowrap; }
 #publish:hover { background: var(--block-2); color: var(--ink); }
 #publish.dirty { background: var(--lime); color: #000; }
+
+/* Rounded corners: every image and card on its own; the list as one block, so only the top of
+   its first row and the bottom of its last are rounded. */
+.tile, .card, .lb-fig img, .avatar { border-radius: var(--r); }
+.card { overflow: hidden; }
+.dock-item, .lb-thumb { border-radius: 6px; overflow: hidden; }
+.src:first-child { border-top-left-radius: var(--r); border-top-right-radius: var(--r); }
+.src:last-child { border-bottom-left-radius: var(--r); border-bottom-right-radius: var(--r); }
