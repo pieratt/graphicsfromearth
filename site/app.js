@@ -57,6 +57,40 @@ function toggleFeatured(s, id) {
   api(`/api/sources/${s.id}/featured`, 'PUT', { ids: s.featured });
 }
 
+// ---------- delete and undo ----------
+let canUndo = 0;
+function deleteImage(s, id) {
+  s.images = s.images.filter((i) => i.id !== id); // gone at once; the server's version follows
+  canUndo++;
+  renderMain(); renderLightbox();
+  api(`/api/sources/${s.id}/images/${id}`, 'DELETE');
+}
+async function undo() {
+  if (STATIC) return;
+  const r = await api('/api/undo', 'POST');
+  toast(r.error || `Brought back ${r.restored} image${r.restored === 1 ? '' : 's'}${r.sourceId !== currentId() ? ` in ${r.name}` : ''}`);
+}
+addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !e.target.isContentEditable && e.target.tagName !== 'INPUT') { e.preventDefault(); undo(); }
+});
+
+// ---------- custom order ----------
+// Drag a thumbnail onto another to move it there. From the first drag on, the source keeps its
+// images in the order you left them (new arrivals go to the end) instead of grouped by page.
+let dragId = null;
+function dropOn(s, targetId, after) {
+  const from = dragId;
+  dragId = null;
+  if (!from || from === targetId) return;
+  const seq = [...document.querySelectorAll('#main .tile')].map((t) => t.dataset.id).filter((id) => id !== from);
+  const at = seq.indexOf(targetId);
+  if (at < 0) return;
+  seq.splice(at + (after ? 1 : 0), 0, from);
+  s.order = seq;
+  renderMain();
+  api(`/api/sources/${s.id}/order`, 'PUT', { ids: seq });
+}
+
 // The image grid is a real grid with rows 1px tall: each tile spans as many rows as its image is
 // tall at the current column width, and a featured tile spans two columns. Gaps left beside a
 // wide tile are filled by the tiles that follow, so the page stays packed.
@@ -498,6 +532,8 @@ function renderMain() {
   const type = mixed ? typeOf.get(s.id) || 'all' : 'all';
   const tab = (t, label, n) => h('button', { className: type === t ? 'on' : '', 'data-t': t, onclick: () => { typeOf.set(s.id, t); renderMain(); } }, label, h('i', {}, n.toLocaleString()));
   const kept = keepOf(s);
+  const rank = new Map((s.order || []).map((id, n) => [id, n]));
+  const canDrag = !STATIC && view === 'all' && !picking;
   const featured = featuredOf(s);
   const dropped = dropOf(s);
   const safe = safeIds(s);
@@ -505,6 +541,8 @@ function renderMain() {
   const viewSwitch = s.images.length ? h('div', { className: 'viewbar' },
     mixed && h('nav', { className: 'tabs types' }, tab('all', 'All', s.images.length), tab('images', 'Images', nImages), tab('shots', 'Full pages', nShots)),
     h('nav', { className: 'tabs pick' },
+      canUndo > 0 && h('button', { className: 'undo', title: 'Bring back the last thing you deleted (⌘Z)', onclick: undo }, '↩ Undo'),
+      rank.size > 0 && h('button', { title: 'Forget the order you made by dragging and go back to images grouped by page', onclick: () => { if (confirm('Go back to the automatic order for this source? Your hand-made order will be forgotten.')) { s.order = []; renderMain(); api(`/api/sources/${s.id}/order`, 'PUT', { ids: [] }); } } }, 'Reset order'),
       h('button', { className: picking === 'keep' ? 'on' : '', title: 'Click the images worth keeping; everything else can then be deleted in one go', onclick: () => { picking = picking === 'keep' ? false : 'keep'; renderMain(); } }, picking === 'keep' ? 'Picking keepers' : 'Pick keepers', picking === 'keep' && kept.length > 0 && h('i', {}, kept.length.toLocaleString())),
       picking === 'keep' && kept.length > 0 && h('button', { className: 'prune', title: 'Delete every image that is not a keeper, queued, or the cover', onclick: () => prune(s) }, `Delete the other ${leftover.toLocaleString()}`),
       h('button', { className: picking === 'drop' ? 'on drop' : '', title: 'Click the images to get rid of; only those are deleted', onclick: () => { picking = picking === 'drop' ? false : 'drop'; renderMain(); } }, picking === 'drop' ? 'Picking deletions' : 'Pick deletions', picking === 'drop' && dropped.length > 0 && h('i', {}, dropped.length.toLocaleString())),
@@ -548,7 +586,10 @@ function renderMain() {
         h('span', {}, `${counts} · ${when(latest)}`),
         bs.length === 1 && bySite.size > 1 && h('button', { className: 'quiet', title: 'This batch is someone else: move it to its own source', onclick: async () => { const r = await api(`/api/sources/${s.id}/batches/${b.id}/split`, 'POST'); if (r.sourceId) go(r.sourceId); } }, 'Not the same source')),
       // By post: one tile per post, opening its slides. Every image: each slide gets its own tile.
-      h('div', { className: `grid${picking ? ` picking ${picking}` : ''}` }, (view === 'all' ? groups.flatMap((g) => g.map((i, idx) => ({ g, cover: i, idx, solo: true }))) : groups.map((g) => ({ g, cover: g[0], idx: 0, solo: g.length === 1 }))).map(({ g, cover, idx, solo }) => {
+      h('div', { className: `grid${picking ? ` picking ${picking}` : ''}` }, (view === 'all' ? groups.flatMap((g) => g.map((i, idx) => ({ g, cover: i, idx, solo: true }))) : groups.map((g) => ({ g, cover: g[0], idx: 0, solo: g.length === 1 })))
+        // A hand-made order wins over the by-page grouping; anything not placed yet follows it.
+        .sort((x, y) => (rank.size ? (rank.get(x.cover.id) ?? 1e9) - (rank.get(y.cover.id) ?? 1e9) : 0))
+        .map(({ g, cover, idx, solo }) => {
         const url = imgUrl(s, cover.file, true);
         const ids = g.map((i) => i.id);
         const coverQueued = queue.includes(cover.id);
@@ -572,15 +613,22 @@ function renderMain() {
           api(`/api/sources/${s.id}/keep`, 'PUT', { ids: s.keep });
         };
         const isFeatured = featured.includes(cover.id);
-        return h('figure', { className: `tile${nQueued ? ' queued' : ''}${shot ? ' shot' : ''}${isKept ? ' kept' : ''}${isFeatured ? ' featured' : ''}`, 'data-w': cover.w || 1, 'data-h': cover.h || 1, 'data-span': isFeatured ? 2 : 1 },
+        return h('figure', { className: `tile${nQueued ? ' queued' : ''}${shot ? ' shot' : ''}${isKept ? ' kept' : ''}${isFeatured ? ' featured' : ''}`, 'data-w': cover.w || 1, 'data-h': cover.h || 1, 'data-span': isFeatured ? 2 : 1, 'data-id': cover.id,
+          draggable: canDrag,
+          ondragstart: canDrag && ((e) => { dragId = cover.id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', cover.id); e.currentTarget.classList.add('dragging'); }),
+          ondragend: canDrag && ((e) => { e.currentTarget.classList.remove('dragging'); document.querySelectorAll('.drop-before, .drop-after').forEach((t) => t.classList.remove('drop-before', 'drop-after')); }),
+          ondragover: canDrag && ((e) => { if (!dragId || dragId === cover.id) return; e.preventDefault(); const r = e.currentTarget.getBoundingClientRect(); const after = e.clientX > r.left + r.width / 2; e.currentTarget.classList.toggle('drop-after', after); e.currentTarget.classList.toggle('drop-before', !after); }),
+          ondragleave: canDrag && ((e) => e.currentTarget.classList.remove('drop-before', 'drop-after')),
+          ondrop: canDrag && ((e) => { e.preventDefault(); const r = e.currentTarget.getBoundingClientRect(); dropOn(s, cover.id, e.clientX > r.left + r.width / 2); }) },
           picking === 'drop'
             ? h('button', { className: `chk keep drop${isDropped ? ' on' : ''}`, title: isDropped ? 'Picked for deletion. Click to un-pick.' : 'Pick this for deletion', onclick: pick }, h('i', {}, isDropped ? '✕' : ''), 'Delete')
             : h('button', { className: `chk keep${isKept ? ' on' : ''}`, title: isKept ? 'Picked as a keeper. Click to un-pick.' : 'Pick this as a keeper', onclick: pick }, h('i', {}, isKept ? '✓' : ''), 'Keep'),
-          h('button', { className: `chk dock-chk${coverQueued ? ' on' : ''}`, title: coverQueued ? 'In the dock. Click to take it out.' : 'Add this image to the dock', onclick: () => toggleQueued(s, cover.id) }, h('i', {}, coverQueued ? '✓' : ''), coverQueued ? `Dock ${queue.indexOf(cover.id) + 1}` : 'Dock'),
-          h('img', { src: isFeatured ? imgUrl(s, cover.file) : url, alt: cover.alt, loading: 'lazy', onload: (!cover.w || !cover.h) ? (e) => { const t = e.target.parentElement; t.dataset.w = e.target.naturalWidth; t.dataset.h = e.target.naturalHeight; layoutGrids(); } : null,
+          h('button', { className: `big dock-chk${coverQueued ? ' on' : ''}`, 'aria-label': 'Dock', title: coverQueued ? `In the dock, no. ${queue.indexOf(cover.id) + 1}. Click to take it out.` : 'Add this image to the dock', onclick: () => toggleQueued(s, cover.id) }, h('i', {}, coverQueued ? '✓' : '')),
+          solo && h('button', { className: 'big xdel', 'aria-label': 'Delete', title: 'Delete this image (⌘Z brings it back)', onclick: () => deleteImage(s, cover.id) }, '✕'),
+          h('img', { src: isFeatured ? imgUrl(s, cover.file) : url, alt: cover.alt, loading: 'lazy', draggable: false, onload: (!cover.w || !cover.h) ? (e) => { const t = e.target.parentElement; t.dataset.w = e.target.naturalWidth; t.dataset.h = e.target.naturalHeight; layoutGrids(); } : null,
              title: stacked ? `Open all ${g.length} images from this post` : '', onclick: () => (picking ? pick() : openLightbox(s, ids, idx)) }),
           (stacked || (nQueued > 0 && view !== 'all')) && h('span', { className: 'stack' }, [stacked && `${g.length} images`, nQueued > 0 && `${nQueued} queued`].filter(Boolean).join(' · ')),
-          h('div', { className: 'acts' }, imageTools(s, cover, { withDelete: solo })));
+          h('div', { className: 'acts' }, imageTools(s, cover, { withDelete: false })));
       })));
   });
 
@@ -629,7 +677,7 @@ function imageTools(s, i, { withDelete = true, withQueue = false } = {}) {
     src && h('a', { className: 'src-link', href: out(s, src), target: '_blank', title: `Open the page this came from: ${src}` }, 'Source'),
     h('button', { className: s.cover === i.id ? 'on' : '', title: s.cover === i.id ? 'This is the cover for this source. Click to go back to the automatic one.' : 'Use this image as the cover for this source', onclick: () => setCover(s, i.id) }, 'Cover'),
     h('button', { className: featuredOf(s).includes(i.id) ? 'on' : '', title: featuredOf(s).includes(i.id) ? 'Featured: shown at double width. Click to make it normal size again.' : 'Feature this image: show it at double width in the grid', onclick: () => toggleFeatured(s, i.id) }, 'Feature'),
-    withDelete && h('button', { className: 'del', title: 'Remove from archive', onclick: () => api(`/api/sources/${s.id}/images/${i.id}`, 'DELETE') }, '✕'),
+    withDelete && h('button', { className: 'del', title: 'Delete this image (⌘Z brings it back)', onclick: () => deleteImage(s, i.id) }, '✕'),
   ];
 }
 
@@ -706,6 +754,7 @@ async function load() {
   const data = await api('/api/sources');
   sources = data.sources;
   $('#stale').hidden = !data.extensionStale;
+  canUndo = data.canUndo || 0;
   if (!STATIC) {
     const pub = $('#publish');
     pub.hidden = false;

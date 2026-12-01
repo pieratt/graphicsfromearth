@@ -296,3 +296,26 @@ html.static .acts .src-link { flex: none; width: 36px; height: 36px; padding: 0;
 html.static .acts .src-link::before { content: "↗"; font-size: 17px; font-weight: 400; line-height: 1; }
 html.static .acts .src-link:hover { background: var(--lime); color: #000; }
 html.static .lb-fig .acts .src-link { width: 44px; height: 44px; }
+
+/* Dragging a thumbnail to a new place: the one being moved fades, and a lime bar shows which
+   side of the target it will land on. */
+.tile[draggable="true"] { cursor: grab; }
+.tile.dragging { opacity: .35; }
+.tile.drop-before::after, .tile.drop-after::after { content: ""; position: absolute; top: 0; bottom: 0; width: 6px; background: var(--lime); z-index: 3; pointer-events: none; }
+.tile.drop-before::after { left: 0; }
+.tile.drop-after::after { right: 0; }
+
+/* The two big controls in a thumbnail's top right corner: a checkbox for the dock, and an X to
+   delete. Large targets, side by side; both appear on hover and the tick stays when docked. */
+.tile .big { position: absolute; top: 0; z-index: 2; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 0; background: #000; color: #fff; display: grid; place-items: center; opacity: 0; transition: opacity .12s; }
+.tile:hover .big, .tile .big:focus-visible, .tile .big.on { opacity: 1; }
+.tile .xdel { right: 0; font-size: 22px; line-height: 1; }
+.tile .xdel:hover { background: var(--alert); color: #000; }
+.tile .dock-chk { right: 44px; }
+.tile .dock-chk i { width: 22px; height: 22px; border: 2px solid currentColor; display: grid; place-items: center; font-style: normal; font-size: 15px; font-weight: 700; line-height: 1; }
+.tile .dock-chk:hover { background: var(--accent); }
+.tile .dock-chk.on { background: var(--accent); }
+.tile .dock-chk.on i { background: #fff; border-color: #fff; color: var(--accent); }
+.tile .dock-chk:only-of-type, .tile .dock-chk:last-of-type { right: 44px; }
+.grid.picking .tile .big, html.static .tile .big { display: none !important; }
+.tabs.pick .undo { color: var(--ink); }
