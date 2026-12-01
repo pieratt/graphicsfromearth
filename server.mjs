@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { keyFor, platformOf, resolveSource } from './lib/match.mjs';
 import { startResearch } from './lib/research.mjs';
 import { copyFiles } from './lib/clipboard.mjs';
+import { spawn, execFile } from 'node:child_process';
 
 const PORT = Number(process.env.MAGPIE_PORT || 4747);
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -28,6 +29,94 @@ for (const s of db.sources) {
 }
 
 const listeners = new Set();
+const tell = (text) => { for (const l of listeners) l.write(`event: progress\ndata: ${JSON.stringify(String(text).slice(0, 200))}\n\n`); };
+
+// ---------- deleting, and taking it back ----------
+// Deleted images are moved to data/trash, never erased, and the last 50 deletions (one image, or
+// one "delete the rest") can be undone, newest first. The list is forgotten when Magpie restarts;
+// the files stay in the trash folder either way.
+const undoStack = [];
+async function removeImages(source, going) {
+  if (!going.length) return;
+  const dir = path.join(DATA, 'trash', `${source.id}-${Date.now()}`);
+  await fsp.mkdir(dir, { recursive: true });
+  const gone = new Set(going);
+  const entry = {
+    sourceId: source.id, dir,
+    images: source.images.map((img, index) => ({ img, index })).filter((x) => gone.has(x.img)),
+    batches: source.batches.map((batch, index) => ({ batch, index })),
+    cover: source.cover || '', queue: queueOf(source),
+  };
+  for (const img of going) await fsp.rename(path.join(IMAGES, source.id, img.file), path.join(dir, img.file)).catch(() => {});
+  source.images = source.images.filter((i) => !gone.has(i));
+  if (source.cover && !source.images.some((i) => i.id === source.cover)) source.cover = '';
+  source.batches = source.batches.filter((b) => source.images.some((i) => i.batchId === b.id));
+  undoStack.push(entry);
+  if (undoStack.length > 50) undoStack.shift();
+}
+async function undoDelete() {
+  const entry = undoStack.pop();
+  if (!entry) return { error: 'Nothing to undo' };
+  const source = db.sources.find((s) => s.id === entry.sourceId);
+  if (!source) return { error: 'That source no longer exists' };
+  await fsp.mkdir(path.join(IMAGES, source.id), { recursive: true });
+  let restored = 0;
+  for (const { img, index } of entry.images) { // in their original order, so each index is right again
+    const ok = await fsp.rename(path.join(entry.dir, img.file), path.join(IMAGES, source.id, img.file)).then(() => true, () => false);
+    if (!ok) continue;
+    source.images.splice(Math.min(index, source.images.length), 0, img);
+    restored++;
+  }
+  for (const { batch, index } of entry.batches) if (!source.batches.includes(batch) && source.images.some((i) => i.batchId === batch.id)) source.batches.splice(Math.min(index, source.batches.length), 0, batch);
+  if (!source.cover && entry.cover && source.images.some((i) => i.id === entry.cover)) source.cover = entry.cover;
+  source.queue = [...new Set([...entry.queue.filter((q) => source.images.some((i) => i.id === q)), ...queueOf(source)])].slice(0, QUEUE_MAX);
+  await fsp.rmdir(entry.dir).catch(() => {});
+  save();
+  return { restored, name: source.name, sourceId: source.id };
+}
+
+// ---------- the public site ----------
+// What the public site would show, boiled down to a fingerprint: it differs from the one saved at
+// the last publish exactly when there is something new to put live.
+const SIG_FILE = path.join(DATA, 'published.sig');
+function publicSignature() {
+  const shown = db.sources.filter((s) => s.public).map((s) => [s.id, s.name, s.handle, s.bio, s.cover || '', s.order || [], (s.featured || []).filter((f) => s.images.some((i) => i.id === f)), s.links, s.batches.map((b) => b.pageUrl), s.images.filter((i) => i.kind !== 'screenshot').map((i) => i.id), s.research?.result || null]);
+  return crypto.createHash('sha256').update(JSON.stringify(shown)).digest('hex');
+}
+const unpublished = () => { try { return fs.readFileSync(SIG_FILE, 'utf8').trim() !== publicSignature(); } catch { return db.sources.some((s) => s.public); } };
+
+// Rebuilds the public site from the sources marked Public and puts it live: web copies of new
+// images go to Vercel Blob, then site/ is committed and pushed, which Vercel deploys.
+let publishing = false;
+function publish() {
+  if (publishing) return { error: 'Already publishing' };
+  publishing = true;
+  const sig = publicSignature();
+  const done = (text) => { publishing = false; tell(text); setTimeout(() => { if (!publishing) tell(''); }, 8000); for (const l of listeners) l.write('data: change\n\n'); };
+  const git = (...args) => new Promise((resolve, reject) => execFile('git', args, { cwd: ROOT }, (e, out, err) => (e ? reject(new Error((err || out || String(e)).trim().split('\n').pop())) : resolve(out))));
+  tell('Publishing: preparing images…');
+  const child = spawn(process.execPath, [path.join(ROOT, 'scripts', 'publish.mjs')], { cwd: ROOT, env: { ...process.env, MAGPIE_DATA: DATA } });
+  let last = '';
+  const onLine = (buf) => { for (const line of String(buf).split('\n')) if (line.trim()) { last = line.trim(); tell(`Publishing: ${last}`); } };
+  child.stdout.on('data', onLine);
+  child.stderr.on('data', onLine);
+  child.on('error', (e) => done(`Publishing failed: ${e.message}`));
+  child.on('close', async (code) => {
+    if (code !== 0) return done(`Publishing stopped: ${last || 'see the terminal'}`);
+    try {
+      await git('add', 'site');
+      const changed = await git('diff', '--cached', '--quiet', '--', 'site').then(() => false, () => true);
+      if (changed) {
+        tell('Publishing: sending the site to Vercel…');
+        await git('commit', '-m', 'Publish site', '--', 'site');
+        await git('push');
+      }
+      fs.writeFileSync(SIG_FILE, sig);
+      done(changed ? 'Published. The live site updates in about a minute.' : 'Nothing new to publish: the live site is already up to date.');
+    } catch (e) { done(`Images are uploaded, but the site could not be pushed: ${e.message}`); }
+  });
+  return { started: true };
+}
 let saveTimer = null;
 function save() {
   clearTimeout(saveTimer);
@@ -254,7 +343,7 @@ const server = http.createServer(async (req, res) => {
     const seg = p.split('/').filter(Boolean);
 
     if (req.method === 'GET') {
-      if (p === '/api/sources') return send(res, 200, { sources: db.sources, extensionStale });
+      if (p === '/api/sources') return send(res, 200, { sources: db.sources, extensionStale, unpublished: unpublished(), canUndo: undoStack.length });
       if (p === '/api/extension-version') return send(res, 200, { version: extensionVersion() });
       if (p === '/api/events') {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
@@ -283,10 +372,12 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && p === '/api/capture/start') return send(res, 200, captureStart(await readJson(req)));
     if (req.method === 'POST' && p === '/api/capture/finish') return send(res, 200, captureFinish(await readJson(req)));
+    if (req.method === 'POST' && p === '/api/publish') return send(res, 200, publish());
+    if (req.method === 'POST' && p === '/api/undo') return send(res, 200, await undoDelete());
     if (req.method === 'POST' && p === '/api/progress') {
       // What the extension is doing right now, passed straight on to the open archive windows.
       const text = String((await readJson(req)).text || '').slice(0, 200);
-      for (const l of listeners) l.write(`event: progress\ndata: ${JSON.stringify(text)}\n\n`);
+      tell(text);
       return send(res, 200, { ok: true });
     }
     if (req.method === 'POST' && p === '/api/capture/image') {
@@ -325,15 +416,24 @@ const server = http.createServer(async (req, res) => {
       }
       if (req.method === 'DELETE' && seg[3] === 'images' && seg[4]) {
         const img = source.images.find((i) => i.id === seg[4]);
-        if (img) {
-          source.images = source.images.filter((i) => i !== img);
-          await fsp.rm(path.join(IMAGES, source.id, img.file), { force: true });
-          source.batches = source.batches.filter((b) => source.images.some((i) => i.batchId === b.id));
-          save();
-        }
+        if (img) { await removeImages(source, [img]); save(); }
         return send(res, 200, { ok: true });
       }
       // Keepers: the images picked as worth keeping, so that everything else can go in one step.
+      // Featured: images shown at double width in the grid.
+      if (req.method === 'PUT' && seg[3] === 'featured') {
+        const ids = (await readJson(req)).ids;
+        source.featured = [...new Set(Array.isArray(ids) ? ids : [])].filter((fid) => source.images.some((i) => i.id === fid));
+        save();
+        return send(res, 200, { featured: source.featured });
+      }
+      // A hand-made order for the grid: image ids in the sequence they should appear. Empty clears it.
+      if (req.method === 'PUT' && seg[3] === 'order') {
+        const ids = (await readJson(req)).ids;
+        source.order = [...new Set(Array.isArray(ids) ? ids : [])].filter((oid) => source.images.some((i) => i.id === oid));
+        save();
+        return send(res, 200, { order: source.order });
+      }
       if (req.method === 'PUT' && seg[3] === 'keep') {
         const ids = (await readJson(req)).ids;
         source.keep = [...new Set(Array.isArray(ids) ? ids : [])].filter((kid) => source.images.some((i) => i.id === kid));
@@ -353,13 +453,8 @@ const server = http.createServer(async (req, res) => {
           if (!(source.keep || []).some((kid) => source.images.some((i) => i.id === kid))) return send(res, 400, { error: 'Pick at least one image to keep first' });
         }
         const going = source.images.filter((i) => !keep.has(i.id));
-        const trash = path.join(DATA, 'trash', `${source.id}-${Date.now()}`);
-        await fsp.mkdir(trash, { recursive: true });
-        for (const img of going) await fsp.rename(path.join(IMAGES, source.id, img.file), path.join(trash, img.file)).catch(() => {});
-        source.images = source.images.filter((i) => keep.has(i.id));
+        await removeImages(source, going);
         if (!Array.isArray(drop)) source.keep = []; // the picking is done: what is left is simply the source's images
-        if (source.cover && !keep.has(source.cover)) source.cover = '';
-        source.batches = source.batches.filter((b) => source.images.some((i) => i.batchId === b.id));
         save();
         return send(res, 200, { deleted: going.length, kept: source.images.length });
       }

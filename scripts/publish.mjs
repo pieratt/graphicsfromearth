@@ -43,7 +43,6 @@ async function convert(src, dest, { edge, q }, w, h) {
 
 const db = JSON.parse(await fsp.readFile(path.join(DATA, 'db.json'), 'utf8'));
 const sources = db.sources.filter((s) => s.public);
-if (!sources.length) { console.log('No source is marked Public yet. Open a source, scroll to its bio and press “Make public”.'); process.exit(1); }
 
 const jobs = [];
 const keep = new Set(); // every file that belongs in dist/img
@@ -72,6 +71,8 @@ const published = sources.map((s) => {
   return {
     id: s.id, name: s.name, handle: s.handle, platform: s.platform, bio: s.bio, links: s.links, keys: s.keys, createdAt: s.createdAt,
     avatar: s.avatar ? item(s.avatar, 0, 0) : '', cover: s.cover || '', queue: [], keep: [],
+    featured: (s.featured || []).filter((f) => images.some((i) => i.id === f)),
+    order: (s.order || []).filter((f) => images.some((i) => i.id === f)),
     batches: s.batches.map((b) => ({ id: b.id, pageUrl: b.pageUrl, capturedAt: b.capturedAt })).filter((b) => images.some((i) => i.batchId === b.id)),
     images,
     research: s.research?.result ? { status: 'done', result: s.research.result } : null,
@@ -84,7 +85,7 @@ const total = jobs.length;
 await Promise.all(Array.from({ length: JOBS }, async () => {
   for (let job; (job = jobs.shift());) {
     try { await job(); } catch (e) { failed++; console.warn('  skipped one image:', e.message); }
-    if (++done % 100 === 0) console.log(`  ${done} of ${total} images`);
+    if (++done % 500 === 0) console.log(`Checked ${done} of ${total} images`);
   }
 }));
 
@@ -123,7 +124,8 @@ if (TOKEN) {
     cursor = page.cursor;
   }
   const missing = [...want].filter(([name, file]) => !there.has(name) && fs.existsSync(file));
-  console.log(`Uploading ${missing.length} new file${missing.length === 1 ? '' : 's'} to Vercel Blob (${there.size} already there)`);
+  const toSend = missing.length;
+  console.log(`Uploading ${toSend} new file${toSend === 1 ? '' : 's'} (${there.size} already there)`);
   const types = { webp: 'image/webp', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif' };
   let sent = 0, base = '';
   for (const url of there.values()) { base = url.slice(0, url.indexOf('/img/')) + '/img'; break; }
@@ -140,15 +142,15 @@ if (TOKEN) {
           await new Promise((r) => setTimeout(r, 1500 * attempt));
         }
       }
-      if (++sent % 200 === 0) console.log(`  ${sent} uploaded`);
+      if (++sent % 50 === 0) console.log(`Uploaded ${sent} of ${toSend}`);
     }
   }));
   const gone = [...there].filter(([name]) => !want.has(name)).map(([, url]) => url);
   for (let i = 0; i < gone.length; i += 500) await del(gone.slice(i, i + 500), { token: TOKEN });
   if (gone.length) console.log(`Removed ${gone.length} file${gone.length === 1 ? '' : 's'} no longer published`);
-  if (!base) { console.error('Nothing reached Vercel Blob, so site/ was left as it was.'); process.exit(1); }
-  await writeSite(SITE, base);
-  console.log('site/ is ready: commit and push it to put it live.');
+  if (!base && want.size) { console.error('Nothing reached Vercel Blob, so site/ was left as it was.'); process.exit(1); }
+  await writeSite(SITE, base || 'img');
+  console.log('Site files written');
 } else {
   console.log('No BLOB_READ_WRITE_TOKEN found, so nothing was uploaded and site/ was left as it was. dist/ has the local copy.');
 }

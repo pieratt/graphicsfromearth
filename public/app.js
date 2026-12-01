@@ -44,10 +44,79 @@ const coverOf = (s) => (s.cover && s.images.find((i) => i.id === s.cover) || s.i
 // Each source gets the next colour along the spectrum, in the order it joined the archive, so
 // adding a source extends the run instead of reshuffling the ones already there.
 const HUE_START = 28, HUE_STEP = 23;
-function colorOf(s) {
+function toneOf(s) {
   const rank = sources.filter((x) => (x.createdAt || '') < (s.createdAt || '')).length;
-  return `oklch(0.63 0.115 ${(((HUE_START - rank * HUE_STEP) % 360) + 360) % 360})`;
+  return { color: `oklch(0.63 0.115 ${(((HUE_START - rank * HUE_STEP) % 360) + 360) % 360})`, ink: '#fff' };
 }
+const colorOf = (s) => toneOf(s).color;
+const paint = (s) => { const t = toneOf(s); return `--c:${t.color};--t:${t.ink}`; };
+// Featured images are shown at double width; the rest of the grid flows around them.
+const featuredOf = (s) => (s.featured || []).filter((id) => s.images.some((i) => i.id === id));
+function toggleFeatured(s, id) {
+  const f = featuredOf(s);
+  s.featured = f.includes(id) ? f.filter((x) => x !== id) : [...f, id];
+  renderMain(); renderLightbox();
+  api(`/api/sources/${s.id}/featured`, 'PUT', { ids: s.featured });
+}
+
+// ---------- delete and undo ----------
+let canUndo = 0;
+function deleteImage(s, id) {
+  s.images = s.images.filter((i) => i.id !== id); // gone at once; the server's version follows
+  canUndo++;
+  renderMain(); renderLightbox();
+  api(`/api/sources/${s.id}/images/${id}`, 'DELETE');
+}
+async function undo() {
+  if (STATIC) return;
+  const r = await api('/api/undo', 'POST');
+  toast(r.error || `Brought back ${r.restored} image${r.restored === 1 ? '' : 's'}${r.sourceId !== currentId() ? ` in ${r.name}` : ''}`);
+}
+addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !e.target.isContentEditable && e.target.tagName !== 'INPUT') { e.preventDefault(); undo(); }
+});
+
+// ---------- custom order ----------
+// Drag a thumbnail onto another to move it there. From the first drag on, the source keeps its
+// images in the order you left them (new arrivals go to the end) instead of grouped by page.
+let dragId = null;
+function dropOn(s, targetId, after) {
+  const from = dragId;
+  dragId = null;
+  if (!from || from === targetId) return;
+  const seq = [...document.querySelectorAll('#main .tile')].map((t) => t.dataset.id).filter((id) => id !== from);
+  const at = seq.indexOf(targetId);
+  if (at < 0) return;
+  seq.splice(at + (after ? 1 : 0), 0, from);
+  s.order = seq;
+  renderMain();
+  api(`/api/sources/${s.id}/order`, 'PUT', { ids: seq });
+}
+
+// The image grid is a real grid with rows 1px tall: each tile spans as many rows as its image is
+// tall at the current column width, and a featured tile spans two columns. Gaps left beside a
+// wide tile are filled by the tiles that follow, so the page stays packed.
+const GRID_COL = 256, GRID_GAP = 1;
+function layoutTile(t, colW, cols) {
+  const span = Math.min(Number(t.dataset.span) || 1, cols);
+  const w = Number(t.dataset.w) || 1, hgt = Number(t.dataset.h) || 1;
+  const width = colW * span + GRID_GAP * (span - 1);
+  t.style.gridColumn = `span ${span}`;
+  t.style.gridRowEnd = `span ${Math.max(40, Math.round(width * hgt / w)) + GRID_GAP}`;
+}
+function layoutGrids() {
+  for (const g of document.querySelectorAll('.grid')) {
+    const W = g.clientWidth;
+    if (!W) continue;
+    const cols = Math.max(3, Math.floor((W + GRID_GAP) / (GRID_COL + GRID_GAP))); // never fewer than three across, phones included
+    const colW = (W - GRID_GAP * (cols - 1)) / cols;
+    g.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+    for (const t of g.children) layoutTile(t, colW, cols);
+  }
+}
+let resizeTimer;
+addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(layoutGrids, 80); });
+
 function setCover(s, id) {
   s.cover = s.cover === id ? '' : id;
   render();
@@ -197,8 +266,7 @@ function linkify(text, s) {
 
 // ---------- grid view ----------
 // Every image is the default; 'posts' collapses each post to one tile.
-let view = localStorage.getItem('magpie-grid') === 'posts' ? 'posts' : 'all';
-function setView(v) { view = v; localStorage.setItem('magpie-grid', v); renderMain(); }
+const view = 'all'; // every image gets its own tile (the one-per-post view was removed)
 
 // A source can be narrowed to one kind of thing: its images or its full-page screenshots.
 const typeOf = new Map(); // source id -> 'all' | 'images' | 'shots'
@@ -326,9 +394,11 @@ function renderSidebar() {
   const q = filter.toLowerCase();
   const list = sources.filter((s) => !q || `${s.name} ${s.handle} ${s.bio} ${s.keys.join(' ')}`.toLowerCase().includes(q));
   $('#count').textContent = sources.length ? String(sources.length) : '';
-  $('#sources').replaceChildren(...list.map((s) => {
+  // The first row leads home; it only shows on phones, where the title no longer does.
+  const homeRow = h('a', { className: 'src home-row', href: '#' }, h('span', {}, h('b', {}, 'All sources'), h('small', {}, 'Front page')), h('span', { className: 'n' }, String(sources.length)));
+  $('#sources').replaceChildren(homeRow, ...list.map((s) => {
     const cover = coverOf(s);
-    return h('a', { className: `src${s.id === cur ? ' on' : ''}`, href: `#s=${s.id}`, style: `--c:${colorOf(s)}` },
+    return h('a', { className: `src${s.id === cur ? ' on' : ''}`, href: `#s=${s.id}`, style: paint(s) },
       cover && h('span', { className: 'cover', style: cssUrl(imgUrl(s, cover, true)) }),
       h('span', {}, h('b', {}, s.name), h('small', {}, s.handle ? `@${s.handle}` : s.keys[0] || '')),
       h('span', { className: 'n' }, String(s.images.length)));
@@ -395,6 +465,7 @@ function renderMain() {
   if (!s) {
     document.title = 'Graphics from Earth';
     document.documentElement.style.removeProperty('--accent');
+    document.documentElement.style.removeProperty('--accent-ink');
     delete main.dataset.id;
     main.className = '';
     if (!sources.length) {
@@ -411,7 +482,7 @@ function renderMain() {
     main.replaceChildren(
       h('div', { className: 'home' }, sources.map((x) => {
         const cover = coverOf(x);
-        return h('a', { className: 'card', href: `#s=${x.id}`, style: `--c:${colorOf(x)}`, onmouseenter: (e) => startShuffle(e.currentTarget, x, cover), onmouseleave: stopShuffle },
+        return h('a', { className: 'card', href: `#s=${x.id}`, style: paint(x), onmouseenter: (e) => startShuffle(e.currentTarget, x, cover), onmouseleave: stopShuffle },
           h('span', { className: 'cover', style: cover ? cssUrl(imgUrl(x, cover, true)) : '' }),
           h('b', {}, x.name),
           h('small', {}, [x.handle ? `@${x.handle}` : host(x.keys[0] || ''), `${x.images.length.toLocaleString()} images`].filter(Boolean).join(' · ')));
@@ -422,6 +493,7 @@ function renderMain() {
   document.title = `${s.name} · Graphics from Earth`;
   main.className = '';
   document.documentElement.style.setProperty('--accent', colorOf(s)); // the page takes its source's colour
+  document.documentElement.style.setProperty('--accent-ink', toneOf(s).ink);
 
   const others = sources.filter((x) => x !== s);
   const mergeSelect = others.length ? h('select', {
@@ -465,19 +537,21 @@ function renderMain() {
   const type = mixed ? typeOf.get(s.id) || 'all' : 'all';
   const tab = (t, label, n) => h('button', { className: type === t ? 'on' : '', 'data-t': t, onclick: () => { typeOf.set(s.id, t); renderMain(); } }, label, h('i', {}, n.toLocaleString()));
   const kept = keepOf(s);
+  const rank = new Map((s.order || []).map((id, n) => [id, n]));
+  const canDrag = !STATIC && view === 'all' && !picking;
+  const featured = featuredOf(s);
   const dropped = dropOf(s);
   const safe = safeIds(s);
   const leftover = s.images.filter((i) => !safe.has(i.id)).length;
   const viewSwitch = s.images.length ? h('div', { className: 'viewbar' },
     mixed && h('nav', { className: 'tabs types' }, tab('all', 'All', s.images.length), tab('images', 'Images', nImages), tab('shots', 'Full pages', nShots)),
     h('nav', { className: 'tabs pick' },
+      canUndo > 0 && h('button', { className: 'undo', title: 'Bring back the last thing you deleted (⌘Z)', onclick: undo }, '↩ Undo'),
+      rank.size > 0 && h('button', { title: 'Forget the order you made by dragging and go back to images grouped by page', onclick: () => { if (confirm('Go back to the automatic order for this source? Your hand-made order will be forgotten.')) { s.order = []; renderMain(); api(`/api/sources/${s.id}/order`, 'PUT', { ids: [] }); } } }, 'Reset order'),
       h('button', { className: picking === 'keep' ? 'on' : '', title: 'Click the images worth keeping; everything else can then be deleted in one go', onclick: () => { picking = picking === 'keep' ? false : 'keep'; renderMain(); } }, picking === 'keep' ? 'Picking keepers' : 'Pick keepers', picking === 'keep' && kept.length > 0 && h('i', {}, kept.length.toLocaleString())),
       picking === 'keep' && kept.length > 0 && h('button', { className: 'prune', title: 'Delete every image that is not a keeper, queued, or the cover', onclick: () => prune(s) }, `Delete the other ${leftover.toLocaleString()}`),
       h('button', { className: picking === 'drop' ? 'on drop' : '', title: 'Click the images to get rid of; only those are deleted', onclick: () => { picking = picking === 'drop' ? false : 'drop'; renderMain(); } }, picking === 'drop' ? 'Picking deletions' : 'Pick deletions', picking === 'drop' && dropped.length > 0 && h('i', {}, dropped.length.toLocaleString())),
-      picking === 'drop' && dropped.length > 0 && h('button', { className: 'prune', title: 'Delete the picked images and keep everything else', onclick: () => dropPicked(s) }, `Delete these ${dropped.length.toLocaleString()}`)),
-    hidden > 0 && h('nav', { className: 'tabs view' },
-      h('button', { className: view === 'all' ? 'on' : '', title: `All ${s.images.length} images from ${allGroups.length} posts`, onclick: () => setView('all') }, 'Every image'),
-      h('button', { className: view === 'posts' ? 'on' : '', title: `${allGroups.length} posts, with the rest of each post's images stacked behind the first`, onclick: () => setView('posts') }, 'One per post'))) : null;
+      picking === 'drop' && dropped.length > 0 && h('button', { className: 'prune', title: 'Delete the picked images and keep everything else', onclick: () => dropPicked(s) }, `Delete these ${dropped.length.toLocaleString()}`))) : null;
   // One section per site: every capture of the same site (its different pages, repeat visits)
   // is shown together, with the images from each page kept side by side.
   const bySite = new Map();
@@ -514,7 +588,10 @@ function renderMain() {
         h('span', {}, `${counts} · ${when(latest)}`),
         bs.length === 1 && bySite.size > 1 && h('button', { className: 'quiet', title: 'This batch is someone else: move it to its own source', onclick: async () => { const r = await api(`/api/sources/${s.id}/batches/${b.id}/split`, 'POST'); if (r.sourceId) go(r.sourceId); } }, 'Not the same source')),
       // By post: one tile per post, opening its slides. Every image: each slide gets its own tile.
-      h('div', { className: `grid${picking ? ` picking ${picking}` : ''}` }, (view === 'all' ? groups.flatMap((g) => g.map((i, idx) => ({ g, cover: i, idx, solo: true }))) : groups.map((g) => ({ g, cover: g[0], idx: 0, solo: g.length === 1 }))).map(({ g, cover, idx, solo }) => {
+      h('div', { className: `grid${picking ? ` picking ${picking}` : ''}` }, (view === 'all' ? groups.flatMap((g) => g.map((i, idx) => ({ g, cover: i, idx, solo: true }))) : groups.map((g) => ({ g, cover: g[0], idx: 0, solo: g.length === 1 })))
+        // A hand-made order wins over the by-page grouping; anything not placed yet follows it.
+        .sort((x, y) => (rank.size ? (rank.get(x.cover.id) ?? 1e9) - (rank.get(y.cover.id) ?? 1e9) : 0))
+        .map(({ g, cover, idx, solo }) => {
         const url = imgUrl(s, cover.file, true);
         const ids = g.map((i) => i.id);
         const coverQueued = queue.includes(cover.id);
@@ -537,15 +614,23 @@ function renderMain() {
           renderMain();
           api(`/api/sources/${s.id}/keep`, 'PUT', { ids: s.keep });
         };
-        return h('figure', { className: `tile${nQueued ? ' queued' : ''}${shot ? ' shot' : ''}${isKept ? ' kept' : ''}` },
+        const isFeatured = featured.includes(cover.id);
+        return h('figure', { className: `tile${nQueued ? ' queued' : ''}${shot ? ' shot' : ''}${isKept ? ' kept' : ''}${isFeatured ? ' featured' : ''}`, 'data-w': cover.w || 1, 'data-h': cover.h || 1, 'data-span': isFeatured ? 2 : 1, 'data-id': cover.id,
+          draggable: canDrag,
+          ondragstart: canDrag && ((e) => { dragId = cover.id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', cover.id); e.currentTarget.classList.add('dragging'); }),
+          ondragend: canDrag && ((e) => { e.currentTarget.classList.remove('dragging'); document.querySelectorAll('.drop-before, .drop-after').forEach((t) => t.classList.remove('drop-before', 'drop-after')); }),
+          ondragover: canDrag && ((e) => { if (!dragId || dragId === cover.id) return; e.preventDefault(); const r = e.currentTarget.getBoundingClientRect(); const after = e.clientX > r.left + r.width / 2; e.currentTarget.classList.toggle('drop-after', after); e.currentTarget.classList.toggle('drop-before', !after); }),
+          ondragleave: canDrag && ((e) => e.currentTarget.classList.remove('drop-before', 'drop-after')),
+          ondrop: canDrag && ((e) => { e.preventDefault(); const r = e.currentTarget.getBoundingClientRect(); dropOn(s, cover.id, e.clientX > r.left + r.width / 2); }) },
           picking === 'drop'
             ? h('button', { className: `chk keep drop${isDropped ? ' on' : ''}`, title: isDropped ? 'Picked for deletion. Click to un-pick.' : 'Pick this for deletion', onclick: pick }, h('i', {}, isDropped ? '✕' : ''), 'Delete')
             : h('button', { className: `chk keep${isKept ? ' on' : ''}`, title: isKept ? 'Picked as a keeper. Click to un-pick.' : 'Pick this as a keeper', onclick: pick }, h('i', {}, isKept ? '✓' : ''), 'Keep'),
-          h('button', { className: `chk dock-chk${coverQueued ? ' on' : ''}`, title: coverQueued ? 'In the dock. Click to take it out.' : 'Add this image to the dock', onclick: () => toggleQueued(s, cover.id) }, h('i', {}, coverQueued ? '✓' : ''), coverQueued ? `Dock ${queue.indexOf(cover.id) + 1}` : 'Dock'),
-          h('img', { src: url, alt: cover.alt, loading: 'lazy', width: cover.w || null, height: cover.h || null, // the size is known up front, so columns don't jump as images load
+          h('button', { className: `big dock-chk${coverQueued ? ' on' : ''}`, 'aria-label': 'Dock', title: coverQueued ? `In the dock, no. ${queue.indexOf(cover.id) + 1}. Click to take it out.` : 'Add this image to the dock', onclick: () => toggleQueued(s, cover.id) }, h('i', {}, coverQueued ? '✓' : '')),
+          solo && h('button', { className: 'big xdel', 'aria-label': 'Delete', title: 'Delete this image (⌘Z brings it back)', onclick: () => deleteImage(s, cover.id) }, '✕'),
+          h('img', { src: isFeatured ? imgUrl(s, cover.file) : url, alt: cover.alt, loading: 'lazy', draggable: false, onload: (!cover.w || !cover.h) ? (e) => { const t = e.target.parentElement; t.dataset.w = e.target.naturalWidth; t.dataset.h = e.target.naturalHeight; layoutGrids(); } : null,
              title: stacked ? `Open all ${g.length} images from this post` : '', onclick: () => (picking ? pick() : openLightbox(s, ids, idx)) }),
           (stacked || (nQueued > 0 && view !== 'all')) && h('span', { className: 'stack' }, [stacked && `${g.length} images`, nQueued > 0 && `${nQueued} queued`].filter(Boolean).join(' · ')),
-          h('div', { className: 'acts' }, imageTools(s, cover, { withDelete: solo })));
+          h('div', { className: 'acts' }, imageTools(s, cover, { withDelete: false })));
       })));
   });
 
@@ -571,6 +656,7 @@ function renderMain() {
   });
   if (viewSwitch) viewSwitch.prepend(jump, h('nav', { className: 'tabs places' }, jumps));
   main.replaceChildren(viewSwitch || '', ...batches.filter(Boolean), head, panels, theDock || '');
+  layoutGrids();
   window.scrollTo(0, y);
   syncJump();
 }
@@ -590,9 +676,10 @@ function imageTools(s, i, { withDelete = true, withQueue = false } = {}) {
     withQueue && picking === 'keep' && h('button', { className: keepOf(s).includes(i.id) ? 'kept' : '', title: 'Mark as a keeper (K)', onclick: () => toggleKeep(s, i.id) }, keepOf(s).includes(i.id) ? '✓ Keeper' : 'Keep'),
     h('button', { onclick: () => copyImage(url) }, 'Copy'),
     h('a', { href: url, download: `${(s.handle || s.name).replace(/[^\w.-]+/g, '-')}-${i.file}` }, 'Save'),
-    src && h('a', { href: out(s, src), target: '_blank', title: `Open the page this came from: ${src}` }, 'Source ↗'),
-    h('button', { className: s.cover === i.id ? 'on' : '', title: s.cover === i.id ? 'This is the cover for this source. Click to go back to the automatic one.' : 'Use this image as the cover for this source', onclick: () => setCover(s, i.id) }, s.cover === i.id ? '★ Cover' : 'Cover'),
-    withDelete && h('button', { className: 'del', title: 'Remove from archive', onclick: () => api(`/api/sources/${s.id}/images/${i.id}`, 'DELETE') }, '✕'),
+    src && h('a', { className: 'src-link', href: out(s, src), target: '_blank', title: `Open the page this came from: ${src}` }, 'Source'),
+    h('button', { className: s.cover === i.id ? 'on' : '', title: s.cover === i.id ? 'This is the cover for this source. Click to go back to the automatic one.' : 'Use this image as the cover for this source', onclick: () => setCover(s, i.id) }, 'Cover'),
+    h('button', { className: featuredOf(s).includes(i.id) ? 'on' : '', title: featuredOf(s).includes(i.id) ? 'Featured: shown at double width. Click to make it normal size again.' : 'Feature this image: show it at double width in the grid', onclick: () => toggleFeatured(s, i.id) }, 'Feature'),
+    withDelete && h('button', { className: 'del', title: 'Delete this image (⌘Z brings it back)', onclick: () => deleteImage(s, i.id) }, '✕'),
   ];
 }
 
@@ -669,11 +756,29 @@ async function load() {
   const data = await api('/api/sources');
   sources = data.sources;
   $('#stale').hidden = !data.extensionStale;
+  canUndo = data.canUndo || 0;
+  if (!STATIC) {
+    const pub = $('#publish');
+    pub.hidden = false;
+    pub.classList.toggle('dirty', !!data.unpublished);
+    pub.textContent = data.unpublished ? 'Publish' : 'Live ✓';
+    pub.title = data.unpublished ? 'Your Public sources have changed since the last publish. Click to put the changes live on graphicsfromearth.com.' : 'The live site matches your Public sources. Click to publish again anyway.';
+  }
   if (editing) renderSidebar(); else render();
 }
 
+// On a phone the title is the dropdown: tapping it opens and closes the list instead of going home.
+const phone = matchMedia('(max-width: 820px)');
+$('#sidebar header').addEventListener('click', (e) => { if (phone.matches) { e.preventDefault(); $('#sidebar').classList.toggle('open'); } });
+$('#sources').addEventListener('click', () => $('#sidebar').classList.remove('open')); // picking one closes it
+addEventListener('hashchange', () => $('#sidebar').classList.remove('open'));
 addEventListener('hashchange', render);
 if (!STATIC) {
+  $('#publish').addEventListener('click', async () => {
+    status('Publishing…');
+    const r = await api('/api/publish', 'POST');
+    if (r.error) toast(r.error);
+  });
   const events = new EventSource('/api/events');
   events.onmessage = load;
   events.addEventListener('progress', (e) => status(JSON.parse(e.data)));
