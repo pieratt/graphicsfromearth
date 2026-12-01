@@ -1,0 +1,670 @@
+// Magpie archive window. All captured text is inserted as text, never as HTML.
+let sources = [];
+let filter = '';
+const $ = (s) => document.querySelector(s);
+
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'style') el.style.cssText = v;
+    else if (k in el && k !== 'list') el[k] = v;
+    else el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid);
+  return el;
+}
+
+const api = (path, method = 'GET', body) =>
+  fetch(path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body && JSON.stringify(body) }).then(async (r) => {
+    const data = await r.json();
+    // The page is newer than the server it is talking to.
+    if (r.status === 404 && data.error === 'not found') data.error = 'Magpie needs a restart to finish updating: stop it and run npm start again';
+    return data;
+  });
+
+const currentId = () => new URLSearchParams(location.hash.slice(1)).get('s');
+const go = (id) => { location.hash = id ? `s=${id}` : ''; };
+const imgUrl = (s, file) => `/img/${s.id}/${file}`;
+const out = (s, url) => `/go?s=${s.id}&u=${encodeURIComponent(url)}`;
+const host = (u) => { try { return new URL(u).host.replace(/^www\./, ''); } catch { return u; } };
+const pretty = (u) => { try { const x = new URL(u); return (x.host.replace(/^www\./, '') + x.pathname).replace(/\/$/, ''); } catch { return u; } };
+const when = (iso) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+const cssUrl = (u) => `background-image:url("${u}")`;
+
+// The image that stands for a source: the one picked by hand, else its first real image.
+const coverOf = (s) => (s.cover && s.images.find((i) => i.id === s.cover) || s.images.find((i) => i.kind !== 'screenshot') || {}).file || s.avatar || s.images[0]?.file || '';
+// Each source gets the next colour along the spectrum, in the order it joined the archive, so
+// adding a source extends the run instead of reshuffling the ones already there.
+const HUE_START = 28, HUE_STEP = 23;
+function colorOf(s) {
+  const rank = sources.filter((x) => (x.createdAt || '') < (s.createdAt || '')).length;
+  return `oklch(0.63 0.115 ${(((HUE_START - rank * HUE_STEP) % 360) + 360) % 360})`;
+}
+function setCover(s, id) {
+  s.cover = s.cover === id ? '' : id;
+  render();
+  api(`/api/sources/${s.id}`, 'PATCH', { cover: s.cover });
+}
+
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 1800);
+}
+
+async function copyText(text, label = 'Copied') {
+  await navigator.clipboard.writeText(text);
+  toast(label);
+}
+
+// X accepts a pasted image; the clipboard only reliably takes PNG, so convert on the way.
+async function copyImage(url) {
+  try {
+    const blob = await (await fetch(url)).blob();
+    let png = blob;
+    if (blob.type !== 'image/png') {
+      const bmp = await createImageBitmap(blob);
+      const c = new OffscreenCanvas(bmp.width, bmp.height);
+      c.getContext('2d').drawImage(bmp, 0, 0);
+      png = await c.convertToBlob({ type: 'image/png' });
+    }
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+    toast('Image copied — paste into X');
+  } catch (e) {
+    toast('Could not copy this image');
+  }
+}
+
+function profileUrl(s) {
+  const own = s.links.find((l) => s.handle && l.url.toLowerCase().includes(`/${s.handle.toLowerCase()}`));
+  return (own || s.links[0])?.url || '';
+}
+
+function creditLine(s) {
+  const r = s.research?.result;
+  const x = r?.accounts.find((a) => /^(x|twitter)$/i.test(a.platform) || /\/\/(www\.)?(x|twitter)\.com\//i.test(a.url));
+  const xHandle = x && (x.handle || x.url.split('/').filter(Boolean).pop() || '').replace(/^@/, '');
+  const who = xHandle ? `${s.name} (@${xHandle})` : s.name;
+  // Their addresses, without repeats: their own site first, then the profile it was collected
+  // from, then the rest. A site is given once, by its front page: project pages, articles and
+  // other inner pages are left out.
+  const hostOf = (u) => host(u).toLowerCase();
+  const isPlatform = (h) => !!PLACES[h] || PLATFORMS.test(h.split('.').slice(-2).join('.'));
+  // Their own site: the one research found, else the first place this source was collected from.
+  const own = new Set([r?.website || (s.keys[0] && `https://${s.keys[0]}`)].filter(Boolean).map(hostOf).filter((h) => !isPlatform(h)));
+  const urls = [];
+  const seen = new Set();
+  for (let u of [r?.website, profileUrl(s), ...s.links.map((l) => l.url)]) {
+    if (!u) continue;
+    const h = hostOf(u);
+    if (isPlatform(h)) {
+      // On a platform the account page is the address; anything deeper is the platform's own page.
+      let parts = [];
+      try { parts = new URL(u).pathname.split('/').filter(Boolean); } catch {}
+      if (parts.length > (/^(company|in|c|user|channel)$/.test(parts[0] || '') ? 2 : 1)) continue;
+    } else {
+      let inner = false;
+      try { inner = new URL(u).pathname.replace(/\/+$/, '') !== ''; } catch {}
+      if (inner && !own.has(h)) continue;           // an inner page of somebody else's site
+      if (inner) u = new URL(u).origin + '/';        // an inner page of their own: the site itself
+    }
+    const k = pretty(u).toLowerCase();
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    urls.push(u);
+  }
+  return [who, ...urls].join('\n');
+}
+
+// Short names for the top bar: IG, X, DRIBBBLE for known places, .COM for someone's own site.
+const PLACES = { 'instagram.com': 'IG', 'x.com': 'X', 'twitter.com': 'X', 'linktr.ee': 'LINKTREE', 'are.na': 'ARE.NA', 'youtu.be': 'YOUTUBE', 'bsky.app': 'BLUESKY', 'threads.net': 'THREADS', 'threads.com': 'THREADS' };
+const PLATFORMS = /^(dribbble|behance|linkedin|tiktok|youtube|vimeo|pinterest|facebook|tumblr|github|substack|medium|cargo|etsy|society6|patreon|twitch|soundcloud|bandcamp|spotify|flickr|artstation|deviantart|figma|readymag|cosmos|savee)\./;
+function shortLabel(u) {
+  const hst = host(u).toLowerCase();
+  if (PLACES[hst]) return PLACES[hst];
+  const parts = hst.split('.');
+  if (PLATFORMS.test(parts.slice(-2).join('.'))) return parts.at(-2).toUpperCase();
+  return `.${parts.at(-1).toUpperCase()}`;
+}
+// ---------- clickable text ----------
+const PROFILE_BASE = { instagram: 'https://www.instagram.com/', x: 'https://x.com/', twitter: 'https://x.com/', tiktok: 'https://www.tiktok.com/@', threads: 'https://www.threads.net/@' };
+// One pass over the text: full URLs, bare domains (linktr.ee/name), emails, then @usernames.
+const LINKABLE = /(https?:\/\/[^\s<>"]+)|([\w.+-]+@[\w-]+(?:\.[\w-]+)+)|((?:[a-z0-9-]+\.)+(?:com|net|org|io|co|ee|me|art|studio|design|xyz|app|dev|tv|fm|info|us|uk|de|fr|jp|ca|au|nl|it|es|se|ch|be|at|dk|no|ly|gg|shop|store|site|online|page|world|gallery|club|bio)(?:\/[^\s<>"]*)?)|(@[A-Za-z0-9_](?:[A-Za-z0-9_.]{0,28}[A-Za-z0-9_])?)/gi;
+
+/** Text as a list of text nodes and links. Usernames point at the source's platform unless research found that account elsewhere. */
+// "Extract": have the Magpie button open a link by itself and collect it into this source —
+// its images and those of the site's linked pages.
+function extract(s, url) {
+  if (!document.documentElement.dataset.magpieButton) return toast('Reload this window once so it can reach the Magpie button');
+  window.postMessage({ magpie: 'extract', sourceId: s.id, url }, location.origin);
+  status('Starting…');
+}
+const xbtn = (s, url) => h('button', {
+  className: 'xbtn', title: `Collect ${url} into this source without visiting it: its images and those of its linked pages`,
+  onclick: (e) => { e.preventDefault(); e.stopPropagation(); extract(s, url); },
+}, 'Extract');
+addEventListener('message', (e) => { if (e.source === window && e.data?.magpie === 'bridge-dead') { status(''); toast('Reload this window once so it can reach the Magpie button'); } });
+
+let statusTimer = null;
+function status(text) {
+  const el = $('#status');
+  clearTimeout(statusTimer);
+  el.textContent = text;
+  el.hidden = !text;
+  if (text) statusTimer = setTimeout(() => { el.hidden = true; }, 90000); // never left up by a run that died
+}
+
+function linkify(text, s) {
+  if (!text) return [];
+  const nodes = [];
+  const known = s.research?.result?.accounts || [];
+  const base = PROFILE_BASE[(s.platform || 'instagram').toLowerCase()] || PROFILE_BASE.instagram;
+  let last = 0;
+  for (const m of text.matchAll(LINKABLE)) {
+    let hit = m[0];
+    const prevCh = text[m.index - 1] || '';
+    if (m[4] && /[\w/.]/.test(prevCh)) continue;           // part of a longer word or path
+    if (m[3] && (prevCh === '@' || /[\w.-]/.test(prevCh))) continue;
+    if (!m[4]) hit = hit.replace(/[.,;:!?)\]'"’”]+$/, '');   // trailing punctuation belongs to the sentence
+    let href;
+    if (m[1]) href = hit;
+    else if (m[2]) href = `mailto:${hit}`;
+    else if (m[3]) href = `https://${hit}`;
+    else {
+      const handle = hit.slice(1).replace(/\.+$/, '');
+      hit = `@${handle}`;
+      const account = known.find((a) => (a.handle || '').replace(/^@/, '').toLowerCase() === handle.toLowerCase());
+      href = account?.url || base + handle;
+    }
+    nodes.push(text.slice(last, m.index));
+    nodes.push(m[2] ? h('a', { href }, hit) : h('a', { href: out(s, href), target: '_blank', title: href }, hit));
+    if (!m[2]) nodes.push(xbtn(s, href));
+    last = m.index + hit.length;
+  }
+  nodes.push(text.slice(last));
+  return nodes;
+}
+
+// ---------- grid view ----------
+// Every image is the default; 'posts' collapses each post to one tile.
+let view = localStorage.getItem('magpie-grid') === 'posts' ? 'posts' : 'all';
+function setView(v) { view = v; localStorage.setItem('magpie-grid', v); renderMain(); }
+
+// A source can be narrowed to one kind of thing: its images or its full-page screenshots.
+const typeOf = new Map(); // source id -> 'all' | 'images' | 'shots'
+const isShot = (i) => i.kind === 'screenshot';
+
+// ---------- keepers ----------
+// Saying yes is quicker than saying no: pick the images worth keeping, then drop the rest at once.
+let picking = false; // false | 'keep' (pick what stays) | 'drop' (pick what goes)
+// The reverse of keepers: images marked to go. Only held while the page is open.
+const dropSets = new Map(); // source id -> Set of image ids
+const dropOf = (s) => [...(dropSets.get(s.id) || [])].filter((id) => s.images.some((i) => i.id === id));
+async function dropPicked(s) {
+  const ids = dropOf(s);
+  if (!ids.length) return;
+  if (!confirm(`Delete the ${ids.length.toLocaleString()} picked image${ids.length === 1 ? '' : 's'} from “${s.name}” and keep the other ${(s.images.length - ids.length).toLocaleString()}?\n\nThe deleted files are moved to magpie/data/trash.`)) return;
+  const r = await api(`/api/sources/${s.id}/prune`, 'POST', { drop: ids });
+  dropSets.delete(s.id);
+  picking = false;
+  toast(r.error || `${r.deleted.toLocaleString()} deleted, ${r.kept.toLocaleString()} kept`);
+}
+const keepOf = (s) => (s.keep || []).filter((id) => s.images.some((i) => i.id === id));
+function toggleKeep(s, id) {
+  const k = keepOf(s);
+  s.keep = k.includes(id) ? k.filter((x) => x !== id) : [...k, id];
+  renderMain(); renderLightbox();
+  api(`/api/sources/${s.id}/keep`, 'PUT', { ids: s.keep });
+}
+// What a prune would leave: the keepers, plus anything queued and the cover.
+const safeIds = (s) => new Set([...keepOf(s), ...queueOf(s), s.cover].filter(Boolean));
+async function prune(s) {
+  const safe = safeIds(s);
+  const going = s.images.filter((i) => !safe.has(i.id)).length;
+  if (!going) return toast('Nothing to delete: every image is a keeper');
+  if (!confirm(`Delete ${going.toLocaleString()} image${going === 1 ? '' : 's'} from “${s.name}” and keep ${(s.images.length - going).toLocaleString()}?\n\nKept: your keepers, anything in the queue, and the cover. The deleted files are moved to magpie/data/trash.`)) return;
+  const r = await api(`/api/sources/${s.id}/prune`, 'POST');
+  picking = false;
+  toast(r.error || `${r.deleted.toLocaleString()} deleted, ${r.kept.toLocaleString()} kept`);
+}
+
+// ---------- posting queue ----------
+const QUEUE_MAX = 20; // images X accepts in one post
+const queueOf = (s) => (s.queue || []).filter((id) => s.images.some((i) => i.id === id));
+
+function setQueue(s, ids) {
+  s.queue = ids;
+  renderMain(); renderLightbox(); // show it at once; the server's confirmation follows
+  api(`/api/sources/${s.id}/queue`, 'PUT', { ids });
+}
+
+function toggleQueued(s, id) {
+  const q = queueOf(s);
+  if (q.includes(id)) return setQueue(s, q.filter((x) => x !== id));
+  if (q.length >= QUEUE_MAX) return toast(`The queue is full: ${QUEUE_MAX} images is the most one post takes`);
+  setQueue(s, [...q, id]);
+}
+
+async function copyQueue(s) {
+  const r = await api(`/api/sources/${s.id}/queue/copy`, 'POST');
+  toast(r.error || `${r.copied} image${r.copied === 1 ? '' : 's'} copied — paste into your post with ⌘V`);
+}
+
+let dragFrom = null;
+function dock(s, getCredit) {
+  const q = queueOf(s);
+  if (!q.length) return null;
+  const n = q.length;
+  return h('div', { className: 'dock' },
+    h('div', { className: 'dock-head' }, h('b', {}, 'Queue'), h('span', {}, `${n} of ${QUEUE_MAX}`)),
+    h('div', { className: 'dock-strip' }, q.map((id, idx) => {
+      const img = s.images.find((i) => i.id === id);
+      return h('div', {
+        className: 'dock-item', draggable: true, title: 'Drag to reorder',
+        style: cssUrl(imgUrl(s, img.file)),
+        ondragstart: (e) => { dragFrom = idx; e.dataTransfer.effectAllowed = 'move'; },
+        ondragover: (e) => { e.preventDefault(); },
+        ondrop: (e) => {
+          e.preventDefault();
+          if (dragFrom == null || dragFrom === idx) return;
+          const next = [...q];
+          next.splice(idx, 0, next.splice(dragFrom, 1)[0]);
+          dragFrom = null;
+          setQueue(s, next);
+        },
+      }, h('span', { className: 'pos' }, String(idx + 1)),
+        h('button', { title: 'Take out of the queue', onclick: () => toggleQueued(s, id) }, '✕'));
+    })),
+    h('div', { className: 'dock-acts' },
+      h('button', { className: 'btn primary', onclick: () => copyQueue(s) }, `Copy ${n} image${n === 1 ? '' : 's'}`),
+      h('button', { className: 'btn', onclick: () => copyText(getCredit(), 'Credit copied') }, 'Copy credit'),
+      h('button', { className: 'quiet', onclick: () => setQueue(s, []) }, 'Clear')));
+}
+
+// Hovering a card on the front page flips through that source's images in random order.
+let shuffle = null; // { timer, el, original }
+function stopShuffle() {
+  if (!shuffle) return;
+  clearInterval(shuffle.timer);
+  shuffle.el.style.backgroundImage = shuffle.original;
+  shuffle = null;
+}
+function startShuffle(card, s, cover) {
+  stopShuffle();
+  const el = card.querySelector('.cover');
+  const pool = s.images.filter((i) => i.kind !== 'screenshot' && i.file !== cover);
+  if (!el || pool.length < 2) return;
+  const mine = (shuffle = { el, original: el.style.backgroundImage, timer: 0 });
+  let last = null, loading = false;
+  const next = () => {
+    if (loading) return; // never queue up behind a slow image
+    let pick;
+    do { pick = pool[Math.floor(Math.random() * pool.length)]; } while (pick === last);
+    last = pick;
+    loading = true;
+    const img = new Image();
+    img.onload = img.onerror = () => { loading = false; if (shuffle === mine && img.naturalWidth) el.style.backgroundImage = `url("${img.src}")`; };
+    img.src = imgUrl(s, pick.file);
+  };
+  next();
+  mine.timer = setInterval(next, 420);
+}
+
+// ---------- sidebar ----------
+function renderSidebar() {
+  const cur = currentId();
+  const q = filter.toLowerCase();
+  const list = sources.filter((s) => !q || `${s.name} ${s.handle} ${s.bio} ${s.keys.join(' ')}`.toLowerCase().includes(q));
+  $('#count').textContent = sources.length ? String(sources.length) : '';
+  $('#sources').replaceChildren(...list.map((s) => {
+    const cover = coverOf(s);
+    return h('a', { className: `src${s.id === cur ? ' on' : ''}`, href: `#s=${s.id}`, style: `--c:${colorOf(s)}` },
+      cover && h('span', { className: 'cover', style: cssUrl(imgUrl(s, cover)) }),
+      h('span', {}, h('b', {}, s.name), h('small', {}, s.handle ? `@${s.handle}` : s.keys[0] || '')),
+      h('span', { className: 'n' }, String(s.images.length)));
+  }));
+}
+
+// ---------- research ----------
+// The quick-read facts: each one appears only if the research could back it up.
+function pointsList(p, s) {
+  if (!p) return h('p', { className: 'fine' }, 'Run again to add the quick facts (active since, known for, worked with…).');
+  const years = p.activeSince ? new Date().getFullYear() - Number(p.activeSince) : 0;
+  const stated = !p.activeSinceBasis || /^stated/i.test(p.activeSinceBasis);
+  const since = p.activeSince && `${stated ? '' : 'about '}${p.activeSince}${years > 0 ? ` · ${years} year${years === 1 ? '' : 's'}` : ''}${stated ? '' : ` (from ${p.activeSinceBasis})`}`;
+  const rows = [
+    ['In a line', p.oneLine], ['Makes', p.makes], ['Based', p.based], ['Active since', since],
+    ['Known for', p.knownFor], ['Worked with', p.workedWith?.join(', ')], ['Background', p.background],
+  ].filter(([, v]) => v);
+  return rows.length ? h('ul', { className: 'points' }, rows.map(([k, v]) => h('li', {}, h('b', {}, k), h('span', {}, linkify(v, s))))) : null;
+}
+
+function researchPanel(s) {
+  const r = s.research;
+  const run = () => api(`/api/sources/${s.id}/research`, 'POST');
+  const title = (extra) => h('h3', {}, 'Background', extra);
+
+  if (!r) {
+    return h('section', { className: 'panel' }, title(),
+      h('p', { className: 'fine' }, 'Have Claude look this person up: who they are, what they make, where else they post.'),
+      h('button', { className: 'btn primary', onclick: run }, 'Dig deeper'));
+  }
+  if (r.status === 'running') {
+    return h('section', { className: 'panel' }, title(),
+      h('p', {}, h('span', { className: 'spin' }), 'Researching… this usually takes a minute or two.'),
+      h('p', { className: 'fine' }, 'You can keep browsing; the result will appear here.'));
+  }
+  if (r.status === 'error') {
+    return h('section', { className: 'panel' }, title(),
+      h('p', {}, 'The research did not finish.'),
+      h('p', { className: 'fine' }, r.error),
+      h('button', { className: 'btn', onclick: run }, 'Try again'));
+  }
+  const d = r.result;
+  const row = (k, v) => v && [h('dt', {}, k), h('dd', {}, v)];
+  const link = (u, text) => h('span', { className: 'xlink' }, h('a', { href: out(s, u), target: '_blank' }, text || pretty(u)), xbtn(s, u));
+  return h('section', { className: 'panel' },
+    title(h('button', { className: 'quiet', onclick: run }, 'Run again')),
+    d.summary && h('p', {}, linkify(d.summary, s)),
+    pointsList(d.points, s),
+    h('dl', {},
+      row('Name', d.name), row('Based', !d.points && d.location), row('Makes', !d.points && d.discipline),
+      row('Website', d.website && link(d.website)),
+      ...d.accounts.map((a) => row(a.platform || host(a.url), link(a.url, a.handle ? `@${a.handle.replace(/^@/, '')}` : null)))),
+    d.notable.length ? h('ul', {}, d.notable.map((n) => h('li', {}, linkify(n, s)))) : null,
+    d.notes && h('p', { className: 'fine' }, linkify(d.notes, s)),
+    h('p', { className: 'fine' }, `Confidence: ${d.confidence}. Found by AI, so check before relying on it. `,
+      d.sources.length ? ['Sources: ', ...d.sources.flatMap((u, i) => [i ? ', ' : '', link(u, host(u))])] : null));
+}
+
+// ---------- source view ----------
+function renderMain() {
+  const s = sources.find((x) => x.id === currentId());
+  const main = $('#main');
+  if (!s) {
+    document.title = 'Graphics from Earth';
+    document.documentElement.style.removeProperty('--accent');
+    delete main.dataset.id;
+    main.className = '';
+    if (!sources.length) {
+      main.replaceChildren(h('div', { className: 'empty' },
+        h('h2', {}, 'See it. Love it. Keep it.'),
+        h('ol', {},
+          h('li', {}, h('span', {}, 'In Chrome, open ', h('code', {}, 'chrome://extensions'), ', turn on Developer mode, choose “Load unpacked” and select the ', h('code', {}, 'magpie/extension'), ' folder.')),
+          h('li', {}, h('span', {}, 'Open a page you love: an Instagram profile, a portfolio, a studio site.')),
+          h('li', {}, h('span', {}, 'Click the Magpie button in the toolbar. Everything on it lands here.')))));
+      return;
+    }
+    // Home: every source as a cover, newest first (the order the sidebar uses).
+    main.className = 'is-home';
+    main.replaceChildren(
+      h('div', { className: 'home' }, sources.map((x) => {
+        const cover = coverOf(x);
+        return h('a', { className: 'card', href: `#s=${x.id}`, style: `--c:${colorOf(x)}`, onmouseenter: (e) => startShuffle(e.currentTarget, x, cover), onmouseleave: stopShuffle },
+          h('span', { className: 'cover', style: cover ? cssUrl(imgUrl(x, cover)) : '' }),
+          h('b', {}, x.name),
+          h('small', {}, [x.handle ? `@${x.handle}` : host(x.keys[0] || ''), `${x.images.length.toLocaleString()} images`].filter(Boolean).join(' · ')));
+      })));
+    window.scrollTo(0, 0);
+    return;
+  }
+  document.title = `${s.name} · Graphics from Earth`;
+  main.className = '';
+  document.documentElement.style.setProperty('--accent', colorOf(s)); // the page takes its source's colour
+
+  const others = sources.filter((x) => x !== s);
+  const mergeSelect = others.length ? h('select', {
+    className: 'btn', title: 'Combine this source with another one',
+    onchange: async (e) => {
+      const into = e.target.value; e.target.value = '';
+      const target = sources.find((x) => x.id === into);
+      if (target && confirm(`Merge “${s.name}” into “${target.name}”?`)) { await api(`/api/sources/${s.id}/merge`, 'POST', { into }); go(into); }
+    },
+  }, h('option', { value: '' }, 'Merge into…'), others.map((o) => h('option', { value: o.id }, o.name))) : null;
+
+  const credit = h('div', { className: 'credit', contentEditable: 'plaintext-only', spellcheck: false }, creditLine(s));
+
+  const head = h('div', { className: 'head' },
+    s.avatar && h('div', { className: 'avatar', style: cssUrl(imgUrl(s, s.avatar)) }),
+    h('div', {},
+      h('h2', {
+        contentEditable: 'plaintext-only', spellcheck: false, title: 'Click to rename',
+        onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } },
+        onblur: (e) => { const name = e.target.textContent.trim(); if (name && name !== s.name) api(`/api/sources/${s.id}`, 'PATCH', { name }); },
+      }, s.name),
+      s.handle && h('div', { className: 'handle' }, `@${s.handle}${s.platform ? ` · ${s.platform}` : ''}`),
+      s.bio && h('p', { className: 'bio' }, linkify(s.bio, s)),
+      h('div', { className: 'chips' }, s.links.map((l) => h('span', { className: 'chip' }, h('a', { href: out(s, l.url), target: '_blank', title: l.url }, pretty(l.url)), xbtn(s, l.url))))),
+    h('div', { className: 'tools' }, mergeSelect,
+      h('button', { className: 'btn', onclick: async () => { if (confirm(`Delete “${s.name}” and its ${s.images.length} saved images? This cannot be undone.`)) { await api(`/api/sources/${s.id}`, 'DELETE'); go(''); } } }, 'Delete')));
+
+  const panels = h('div', { className: 'panels' },
+    researchPanel(s),
+    h('section', { className: 'panel' }, h('h3', {}, 'Credit line'), credit,
+      h('button', { className: 'btn', onclick: () => copyText(credit.textContent, 'Credit copied') }, 'Copy text')));
+
+  const queue = queueOf(s);
+  const allGroups = groupsOf(s);
+  const hidden = s.images.length - allGroups.length; // images tucked behind a post's first one
+  const nShots = s.images.filter(isShot).length;
+  const nImages = s.images.length - nShots;
+  const mixed = nShots > 0 && nImages > 0;
+  const type = mixed ? typeOf.get(s.id) || 'all' : 'all';
+  const tab = (t, label, n) => h('button', { className: type === t ? 'on' : '', 'data-t': t, onclick: () => { typeOf.set(s.id, t); renderMain(); } }, label, h('i', {}, n.toLocaleString()));
+  const kept = keepOf(s);
+  const dropped = dropOf(s);
+  const safe = safeIds(s);
+  const leftover = s.images.filter((i) => !safe.has(i.id)).length;
+  const viewSwitch = s.images.length ? h('div', { className: 'viewbar' },
+    mixed && h('nav', { className: 'tabs types' }, tab('all', 'All', s.images.length), tab('images', 'Images', nImages), tab('shots', 'Full pages', nShots)),
+    h('nav', { className: 'tabs pick' },
+      h('button', { className: picking === 'keep' ? 'on' : '', title: 'Click the images worth keeping; everything else can then be deleted in one go', onclick: () => { picking = picking === 'keep' ? false : 'keep'; renderMain(); } }, picking === 'keep' ? 'Picking keepers' : 'Pick keepers', picking === 'keep' && kept.length > 0 && h('i', {}, kept.length.toLocaleString())),
+      picking === 'keep' && kept.length > 0 && h('button', { className: 'prune', title: 'Delete every image that is not a keeper, queued, or the cover', onclick: () => prune(s) }, `Delete the other ${leftover.toLocaleString()}`),
+      h('button', { className: picking === 'drop' ? 'on drop' : '', title: 'Click the images to get rid of; only those are deleted', onclick: () => { picking = picking === 'drop' ? false : 'drop'; renderMain(); } }, picking === 'drop' ? 'Picking deletions' : 'Pick deletions', picking === 'drop' && dropped.length > 0 && h('i', {}, dropped.length.toLocaleString())),
+      picking === 'drop' && dropped.length > 0 && h('button', { className: 'prune', title: 'Delete the picked images and keep everything else', onclick: () => dropPicked(s) }, `Delete these ${dropped.length.toLocaleString()}`)),
+    hidden > 0 && h('nav', { className: 'tabs view' },
+      h('button', { className: view === 'all' ? 'on' : '', title: `All ${s.images.length} images from ${allGroups.length} posts`, onclick: () => setView('all') }, 'Every image'),
+      h('button', { className: view === 'posts' ? 'on' : '', title: `${allGroups.length} posts, with the rest of each post's images stacked behind the first`, onclick: () => setView('posts') }, 'One per post'))) : null;
+  // One section per site: every capture of the same site (its different pages, repeat visits)
+  // is shown together, with the images from each page kept side by side.
+  const bySite = new Map();
+  for (const b of s.batches) {
+    // On a shared platform the account is the site: instagram.com/one and instagram.com/two stay apart.
+    const hst = host(b.pageUrl).toLowerCase();
+    const shared = PLACES[hst] || PLATFORMS.test(hst.split('.').slice(-2).join('.'));
+    const k = shared ? pretty(b.pageUrl).toLowerCase().split('/').slice(0, 2).join('/') : hst;
+    if (!bySite.has(k)) bySite.set(k, []);
+    bySite.get(k).push(b);
+  }
+  const batches = [...bySite.values()].map((bs) => {
+    const b = bs.reduce((a, c) => (c.pageUrl.length < a.pageUrl.length ? c : a)); // the shortest address stands for the site
+    const mine = new Set(bs.map((x) => x.id));
+    const latest = bs.map((x) => x.capturedAt).sort().at(-1);
+    // A post sits with the capture that first saw it, even if later captures added more of its slides.
+    const pageKey = (g) => (g[0].postUrl ? pretty(g[0].postUrl).toLowerCase() : '');
+    const order = new Map();
+    const every = allGroups.filter((g) => mine.has(g[0].batchId));
+    for (const g of every) if (!order.has(pageKey(g))) order.set(pageKey(g), order.size);
+    every.sort((x, y) => order.get(pageKey(x)) - order.get(pageKey(y))); // stable: pages stay in the order first seen
+    const imgs = every.flat();
+    if (!imgs.length) return null;
+    const groups = type === 'all' ? every : every.map((g) => g.filter((i) => isShot(i) === (type === 'shots'))).filter((g) => g.length);
+    const shown = groups.flat();
+    if (!shown.length) return null;
+    const shots = shown.filter(isShot).length;
+    const plural = (n, one, many) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+    const counts = [shown.length - shots && plural(shown.length - shots, 'image', 'images'), shots && plural(shots, 'full page', 'full pages')].filter(Boolean).join(' · ');
+    return h('section', { className: 'batch', 'data-label': shortLabel(b.pageUrl), 'data-host': pretty(b.pageUrl).toLowerCase().split('/').slice(0, 2).join('/') },
+      h('header', {},
+        h('a', { href: out(s, b.pageUrl), target: '_blank', title: b.pageUrl }, pretty(b.pageUrl)),
+        xbtn(s, b.pageUrl),
+        h('span', {}, `${counts} · ${when(latest)}`),
+        bs.length === 1 && bySite.size > 1 && h('button', { className: 'quiet', title: 'This batch is someone else: move it to its own source', onclick: async () => { const r = await api(`/api/sources/${s.id}/batches/${b.id}/split`, 'POST'); if (r.sourceId) go(r.sourceId); } }, 'Not the same source')),
+      // By post: one tile per post, opening its slides. Every image: each slide gets its own tile.
+      h('div', { className: `grid${picking ? ` picking ${picking}` : ''}` }, (view === 'all' ? groups.flatMap((g) => g.map((i, idx) => ({ g, cover: i, idx, solo: true }))) : groups.map((g) => ({ g, cover: g[0], idx: 0, solo: g.length === 1 }))).map(({ g, cover, idx, solo }) => {
+        const url = imgUrl(s, cover.file);
+        const ids = g.map((i) => i.id);
+        const coverQueued = queue.includes(cover.id);
+        const nQueued = view === 'all' ? Number(coverQueued) : ids.filter((id) => queue.includes(id)).length;
+        const stacked = view !== 'all' && g.length > 1;
+        const shot = cover.kind === 'screenshot';
+        // A tile stands for one image, or in "One per post" view for every image of its post.
+        const ids2 = view === 'all' ? [cover.id] : ids;
+        const isDropped = ids2.every((id) => dropped.includes(id));
+        const unpickDrop = () => {
+          const set = new Set(dropped);
+          for (const id of ids2) isDropped ? set.delete(id) : set.add(id);
+          dropSets.set(s.id, set);
+          renderMain();
+        };
+        const isKept = ids2.every((id) => kept.includes(id));
+        const pick = picking === 'drop' ? unpickDrop : () => {
+          const k = keepOf(s);
+          s.keep = isKept ? k.filter((x) => !ids2.includes(x)) : [...new Set([...k, ...ids2])];
+          renderMain();
+          api(`/api/sources/${s.id}/keep`, 'PUT', { ids: s.keep });
+        };
+        return h('figure', { className: `tile${nQueued ? ' queued' : ''}${shot ? ' shot' : ''}${isKept ? ' kept' : ''}` },
+          picking === 'drop'
+            ? h('button', { className: `chk keep drop${isDropped ? ' on' : ''}`, title: isDropped ? 'Picked for deletion. Click to un-pick.' : 'Pick this for deletion', onclick: pick }, h('i', {}, isDropped ? '✕' : ''), 'Delete')
+            : h('button', { className: `chk keep${isKept ? ' on' : ''}`, title: isKept ? 'Picked as a keeper. Click to un-pick.' : 'Pick this as a keeper', onclick: pick }, h('i', {}, isKept ? '✓' : ''), 'Keep'),
+          h('button', { className: `chk dock-chk${coverQueued ? ' on' : ''}`, title: coverQueued ? 'In the dock. Click to take it out.' : 'Add this image to the dock', onclick: () => toggleQueued(s, cover.id) }, h('i', {}, coverQueued ? '✓' : ''), coverQueued ? `Dock ${queue.indexOf(cover.id) + 1}` : 'Dock'),
+          h('img', { src: url, alt: cover.alt, loading: 'lazy', width: cover.w || null, height: cover.h || null, // the size is known up front, so columns don't jump as images load
+             title: stacked ? `Open all ${g.length} images from this post` : '', onclick: () => (picking ? pick() : openLightbox(s, ids, idx)) }),
+          (stacked || (nQueued > 0 && view !== 'all')) && h('span', { className: 'stack' }, [stacked && `${g.length} images`, nQueued > 0 && `${nQueued} queued`].filter(Boolean).join(' · ')),
+          h('div', { className: 'acts' }, imageTools(s, cover, { withDelete: solo })));
+      })));
+  });
+
+  // Keep whatever the user is typing in the credit box across live refreshes.
+  const prev = main.querySelector('.credit');
+  if (prev && main.dataset.id === s.id && document.activeElement === prev) credit.textContent = prev.textContent;
+  const y = main.dataset.id === s.id ? window.scrollY : 0;
+  main.dataset.id = s.id;
+  // Images first; who they are (name, bio, links, background, credit) sits at the foot of the page,
+  // one click away through the floating button.
+  const theDock = dock(s, () => credit.textContent);
+  const jump = h('button', { className: 'jump', onclick: () => (atBio() ? window.scrollTo({ top: 0, behavior: 'smooth' }) : head.scrollIntoView({ behavior: 'smooth' })) });
+  // The top bar opens with Bio, then a short link to each place this source lives.
+  // Each collected place (IG, .COM, DRIBBBLE…) scrolls to its section further down this page.
+  const sections = batches.filter(Boolean);
+  const used = new Map();
+  const hosts = new Set();
+  // Repeat captures of the same place share one button, which goes to the first of them.
+  const jumps = sections.filter((el) => !hosts.has(el.dataset.host) && hosts.add(el.dataset.host)).map((el) => {
+    const n = (used.get(el.dataset.label) || 0) + 1;
+    used.set(el.dataset.label, n);
+    return h('button', { title: `Jump to ${el.querySelector('header a')?.textContent || 'this section'}`, onclick: () => el.scrollIntoView({ behavior: 'smooth' }) }, n > 1 ? `${el.dataset.label} ${n}` : el.dataset.label);
+  });
+  if (viewSwitch) viewSwitch.prepend(jump, h('nav', { className: 'tabs places' }, jumps));
+  main.replaceChildren(viewSwitch || '', ...batches.filter(Boolean), head, panels, theDock || '');
+  window.scrollTo(0, y);
+  syncJump();
+}
+
+const atBio = () => { const hd = $('.head'); return !!hd && hd.getBoundingClientRect().top < innerHeight * 0.6; };
+function syncJump() { const b = $('.jump'); if (b) b.textContent = atBio() ? '↑ Images' : 'Bio ↓'; }
+addEventListener('scroll', syncJump, { passive: true });
+
+// The buttons that act on one image; shared by the grid and the lightbox.
+function imageTools(s, i, { withDelete = true, withQueue = false } = {}) {
+  const url = imgUrl(s, i.file);
+  const pos = queueOf(s).indexOf(i.id);
+  // The page this image came from: its own post or project page, else the page it was collected on.
+  const src = i.postUrl || s.batches.find((b) => b.id === i.batchId)?.pageUrl || '';
+  return [
+    withQueue && h('button', { className: pos >= 0 ? 'on' : '', onclick: () => toggleQueued(s, i.id) }, pos >= 0 ? `✓ In queue, no. ${pos + 1}` : '+ Add to queue'),
+    withQueue && picking === 'keep' && h('button', { className: keepOf(s).includes(i.id) ? 'kept' : '', title: 'Mark as a keeper (K)', onclick: () => toggleKeep(s, i.id) }, keepOf(s).includes(i.id) ? '✓ Keeper' : 'Keep'),
+    h('button', { onclick: () => copyImage(url) }, 'Copy'),
+    h('a', { href: url, download: `${(s.handle || s.name).replace(/[^\w.-]+/g, '-')}-${i.file}` }, 'Save'),
+    src && h('a', { href: out(s, src), target: '_blank', title: `Open the page this came from: ${src}` }, 'Source ↗'),
+    h('button', { className: s.cover === i.id ? 'on' : '', title: s.cover === i.id ? 'This is the cover for this source. Click to go back to the automatic one.' : 'Use this image as the cover for this source', onclick: () => setCover(s, i.id) }, s.cover === i.id ? '★ Cover' : 'Cover'),
+    withDelete && h('button', { className: 'del', title: 'Remove from archive', onclick: () => api(`/api/sources/${s.id}/images/${i.id}`, 'DELETE') }, '✕'),
+  ];
+}
+
+// Images that came from the same post (or share the same link on other sites) belong together.
+function postKey(i) {
+  if (!i.postUrl) return '';
+  const m = /\/(?:p|reel)\/([^/?#]+)/.exec(i.postUrl);
+  return m ? m[1] : i.postUrl;
+}
+function groupsOf(s) {
+  const map = new Map();
+  for (const i of s.images) {
+    const k = postKey(i) || i.id;
+    if (!map.has(k)) map.set(k, []);
+    map.get(k).push(i);
+  }
+  return [...map.values()];
+}
+
+// ---------- lightbox: one post's images as a carousel ----------
+let lb = null; // { sid, ids, idx }
+function openLightbox(s, ids, idx) { lb = { sid: s.id, ids, idx }; renderLightbox(); }
+function closeLightbox() { lb = null; renderLightbox(); }
+function stepLightbox(d) {
+  if (!lb) return;
+  lb.idx = (lb.idx + d + lb.ids.length) % lb.ids.length;
+  renderLightbox();
+}
+
+function renderLightbox() {
+  const el = $('#lightbox');
+  const s = lb && sources.find((x) => x.id === lb.sid);
+  const imgs = s ? lb.ids.map((id) => s.images.find((i) => i.id === id)).filter(Boolean) : [];
+  if (!imgs.length) { lb = null; el.hidden = true; el.replaceChildren(); return; }
+  lb.ids = imgs.map((i) => i.id);
+  lb.idx = Math.min(lb.idx, imgs.length - 1);
+  const cur = imgs[lb.idx];
+  const q = queueOf(s);
+  const many = imgs.length > 1;
+  const dim = h('span', { className: 'lb-dim' });
+  el.hidden = false;
+  el.replaceChildren(
+    h('div', { className: 'lb-top' },
+      h('span', {}, many ? `${lb.idx + 1} of ${imgs.length}` : '', dim),
+      h('span', { className: 'lb-queue' }, q.length ? `Queue: ${q.length} of ${QUEUE_MAX}` : 'Queue is empty',
+        q.length > 0 && h('button', { className: 'btn primary', onclick: () => copyQueue(s) }, `Copy ${q.length} image${q.length === 1 ? '' : 's'}`)),
+      h('button', { className: 'lb-close', title: 'Close (Esc)', onclick: closeLightbox }, '✕')),
+    h('div', { className: 'lb-stage', onclick: (e) => { if (e.target === e.currentTarget) closeLightbox(); } },
+      many && h('button', { className: 'lb-nav', title: 'Previous (←)', onclick: () => stepLightbox(-1) }, '‹'),
+      h('figure', { className: `lb-fig${cur.kind === 'screenshot' ? ' shot' : ''}` },
+        h('img', { src: imgUrl(s, cur.file), alt: cur.alt, onload: (e) => { dim.textContent = `${many ? ' · ' : ''}${e.target.naturalWidth}×${e.target.naturalHeight}`; } }),
+        h('div', { className: 'acts' }, imageTools(s, cur, { withQueue: true }))),
+      many && h('button', { className: 'lb-nav', title: 'Next (→)', onclick: () => stepLightbox(1) }, '›')),
+    many && h('div', { className: 'lb-strip' }, imgs.map((t, k) => h('button', {
+      className: `lb-thumb${k === lb.idx ? ' on' : ''}${q.includes(t.id) ? ' queued' : ''}`,
+      style: cssUrl(imgUrl(s, t.file)), title: `Image ${k + 1}`,
+      onclick: () => { lb.idx = k; renderLightbox(); },
+    }, q.includes(t.id) && h('span', {}, '✓')))));
+  el.querySelector('.lb-thumb.on')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+}
+addEventListener('keydown', (e) => {
+  if (!lb || e.target.isContentEditable || e.target.tagName === 'INPUT') return;
+  if (e.key === 'Escape') closeLightbox();
+  if (e.key === 'ArrowLeft') stepLightbox(-1);
+  if (e.key === 'ArrowRight') stepLightbox(1);
+  if (picking === 'keep' && (e.key === 'k' || e.key === 'K')) { const s = sources.find((x) => x.id === lb.sid); if (s) toggleKeep(s, lb.ids[lb.idx]); }
+});
+
+function render() { renderSidebar(); renderMain(); renderLightbox(); }
+
+async function load() {
+  // Don't yank the page out from under an edit in progress.
+  const editing = document.activeElement?.isContentEditable;
+  const data = await api('/api/sources');
+  sources = data.sources;
+  $('#stale').hidden = !data.extensionStale;
+  if (editing) renderSidebar(); else render();
+}
+
+addEventListener('hashchange', render);
+const events = new EventSource('/api/events');
+events.onmessage = load;
+events.addEventListener('progress', (e) => status(JSON.parse(e.data)));
+load();

@@ -1,0 +1,11 @@
+{
+  "name": "magpie",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "See something, love it, keep it: a local archive of images and artist bios collected from the browser.",
+  "scripts": {
+    "start": "node --watch server.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}
