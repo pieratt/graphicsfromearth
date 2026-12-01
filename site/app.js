@@ -48,6 +48,39 @@ function colorOf(s) {
   const rank = sources.filter((x) => (x.createdAt || '') < (s.createdAt || '')).length;
   return `oklch(0.63 0.115 ${(((HUE_START - rank * HUE_STEP) % 360) + 360) % 360})`;
 }
+// Featured images are shown at double width; the rest of the grid flows around them.
+const featuredOf = (s) => (s.featured || []).filter((id) => s.images.some((i) => i.id === id));
+function toggleFeatured(s, id) {
+  const f = featuredOf(s);
+  s.featured = f.includes(id) ? f.filter((x) => x !== id) : [...f, id];
+  renderMain(); renderLightbox();
+  api(`/api/sources/${s.id}/featured`, 'PUT', { ids: s.featured });
+}
+
+// The image grid is a real grid with rows 1px tall: each tile spans as many rows as its image is
+// tall at the current column width, and a featured tile spans two columns. Gaps left beside a
+// wide tile are filled by the tiles that follow, so the page stays packed.
+const GRID_COL = 256, GRID_GAP = 1;
+function layoutTile(t, colW, cols) {
+  const span = Math.min(Number(t.dataset.span) || 1, cols);
+  const w = Number(t.dataset.w) || 1, hgt = Number(t.dataset.h) || 1;
+  const width = colW * span + GRID_GAP * (span - 1);
+  t.style.gridColumn = `span ${span}`;
+  t.style.gridRowEnd = `span ${Math.max(40, Math.round(width * hgt / w)) + GRID_GAP}`;
+}
+function layoutGrids() {
+  for (const g of document.querySelectorAll('.grid')) {
+    const W = g.clientWidth;
+    if (!W) continue;
+    const cols = Math.max(1, Math.floor((W + GRID_GAP) / (GRID_COL + GRID_GAP)));
+    const colW = (W - GRID_GAP * (cols - 1)) / cols;
+    g.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+    for (const t of g.children) layoutTile(t, colW, cols);
+  }
+}
+let resizeTimer;
+addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(layoutGrids, 80); });
+
 function setCover(s, id) {
   s.cover = s.cover === id ? '' : id;
   render();
@@ -465,6 +498,7 @@ function renderMain() {
   const type = mixed ? typeOf.get(s.id) || 'all' : 'all';
   const tab = (t, label, n) => h('button', { className: type === t ? 'on' : '', 'data-t': t, onclick: () => { typeOf.set(s.id, t); renderMain(); } }, label, h('i', {}, n.toLocaleString()));
   const kept = keepOf(s);
+  const featured = featuredOf(s);
   const dropped = dropOf(s);
   const safe = safeIds(s);
   const leftover = s.images.filter((i) => !safe.has(i.id)).length;
@@ -537,12 +571,13 @@ function renderMain() {
           renderMain();
           api(`/api/sources/${s.id}/keep`, 'PUT', { ids: s.keep });
         };
-        return h('figure', { className: `tile${nQueued ? ' queued' : ''}${shot ? ' shot' : ''}${isKept ? ' kept' : ''}` },
+        const isFeatured = featured.includes(cover.id);
+        return h('figure', { className: `tile${nQueued ? ' queued' : ''}${shot ? ' shot' : ''}${isKept ? ' kept' : ''}${isFeatured ? ' featured' : ''}`, 'data-w': cover.w || 1, 'data-h': cover.h || 1, 'data-span': isFeatured ? 2 : 1 },
           picking === 'drop'
             ? h('button', { className: `chk keep drop${isDropped ? ' on' : ''}`, title: isDropped ? 'Picked for deletion. Click to un-pick.' : 'Pick this for deletion', onclick: pick }, h('i', {}, isDropped ? '✕' : ''), 'Delete')
             : h('button', { className: `chk keep${isKept ? ' on' : ''}`, title: isKept ? 'Picked as a keeper. Click to un-pick.' : 'Pick this as a keeper', onclick: pick }, h('i', {}, isKept ? '✓' : ''), 'Keep'),
           h('button', { className: `chk dock-chk${coverQueued ? ' on' : ''}`, title: coverQueued ? 'In the dock. Click to take it out.' : 'Add this image to the dock', onclick: () => toggleQueued(s, cover.id) }, h('i', {}, coverQueued ? '✓' : ''), coverQueued ? `Dock ${queue.indexOf(cover.id) + 1}` : 'Dock'),
-          h('img', { src: url, alt: cover.alt, loading: 'lazy', width: cover.w || null, height: cover.h || null, // the size is known up front, so columns don't jump as images load
+          h('img', { src: isFeatured ? imgUrl(s, cover.file) : url, alt: cover.alt, loading: 'lazy', onload: (!cover.w || !cover.h) ? (e) => { const t = e.target.parentElement; t.dataset.w = e.target.naturalWidth; t.dataset.h = e.target.naturalHeight; layoutGrids(); } : null,
              title: stacked ? `Open all ${g.length} images from this post` : '', onclick: () => (picking ? pick() : openLightbox(s, ids, idx)) }),
           (stacked || (nQueued > 0 && view !== 'all')) && h('span', { className: 'stack' }, [stacked && `${g.length} images`, nQueued > 0 && `${nQueued} queued`].filter(Boolean).join(' · ')),
           h('div', { className: 'acts' }, imageTools(s, cover, { withDelete: solo })));
@@ -571,6 +606,7 @@ function renderMain() {
   });
   if (viewSwitch) viewSwitch.prepend(jump, h('nav', { className: 'tabs places' }, jumps));
   main.replaceChildren(viewSwitch || '', ...batches.filter(Boolean), head, panels, theDock || '');
+  layoutGrids();
   window.scrollTo(0, y);
   syncJump();
 }
@@ -590,8 +626,9 @@ function imageTools(s, i, { withDelete = true, withQueue = false } = {}) {
     withQueue && picking === 'keep' && h('button', { className: keepOf(s).includes(i.id) ? 'kept' : '', title: 'Mark as a keeper (K)', onclick: () => toggleKeep(s, i.id) }, keepOf(s).includes(i.id) ? '✓ Keeper' : 'Keep'),
     h('button', { onclick: () => copyImage(url) }, 'Copy'),
     h('a', { href: url, download: `${(s.handle || s.name).replace(/[^\w.-]+/g, '-')}-${i.file}` }, 'Save'),
-    src && h('a', { href: out(s, src), target: '_blank', title: `Open the page this came from: ${src}` }, 'Source ↗'),
-    h('button', { className: s.cover === i.id ? 'on' : '', title: s.cover === i.id ? 'This is the cover for this source. Click to go back to the automatic one.' : 'Use this image as the cover for this source', onclick: () => setCover(s, i.id) }, s.cover === i.id ? '★ Cover' : 'Cover'),
+    src && h('a', { className: 'src-link', href: out(s, src), target: '_blank', title: `Open the page this came from: ${src}` }, 'Source'),
+    h('button', { className: s.cover === i.id ? 'on' : '', title: s.cover === i.id ? 'This is the cover for this source. Click to go back to the automatic one.' : 'Use this image as the cover for this source', onclick: () => setCover(s, i.id) }, 'Cover'),
+    h('button', { className: featuredOf(s).includes(i.id) ? 'on' : '', title: featuredOf(s).includes(i.id) ? 'Featured: shown at double width. Click to make it normal size again.' : 'Feature this image: show it at double width in the grid', onclick: () => toggleFeatured(s, i.id) }, 'Feature'),
     withDelete && h('button', { className: 'del', title: 'Remove from archive', onclick: () => api(`/api/sources/${s.id}/images/${i.id}`, 'DELETE') }, '✕'),
   ];
 }

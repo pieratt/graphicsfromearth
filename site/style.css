@@ -166,11 +166,11 @@ select.btn { appearance: none; max-width: 150px; }
 .batch > header span { color: var(--mute); font-size: 12.5px; font-weight: 400; letter-spacing: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .batch > header .quiet { font-size: 12.5px; padding: 0 18px; white-space: nowrap; }
 .batch > header .quiet:first-of-type:last-child, .batch > header span + .quiet { margin-left: auto; }
-/* Masonry: columns of images at their own shape, nothing cropped. */
-.grid { columns: calc(var(--u) * 4); column-gap: 1px; padding: 1px 0 0; }
-.grid .tile { break-inside: avoid; margin-bottom: 1px; }
+/* Masonry: images at their own shape, packed by script (see layoutGrids); featured ones are two columns wide. */
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(calc(var(--u) * 4), 1fr)); grid-auto-rows: 1px; grid-auto-flow: dense; column-gap: 1px; row-gap: 0; padding: 1px 0 0; }
+.grid .tile { margin-bottom: 1px; }
 .tile { position: relative; margin: 0; overflow: hidden; background: var(--block); }
-.tile img { display: block; width: 100%; height: auto; cursor: zoom-in; }
+.tile img { display: block; width: 100%; height: 100%; object-fit: cover; cursor: zoom-in; }
 .tile .acts, .lb-fig .acts { position: absolute; inset: auto 8px 8px 8px; display: flex; gap: 2px; opacity: 0; transition: opacity .12s; }
 .tile:hover .acts, .tile:focus-within .acts { opacity: 1; }
 .tile .acts { flex-wrap: wrap; }
@@ -187,7 +187,7 @@ select.btn { appearance: none; max-width: 150px; }
 .tile.shot:hover .shot-tag { opacity: 0; }
 /* Full-page screenshots: the tile shows the top of the page; the lightbox scrolls the whole thing. */
 /* Full-page screenshots are far too tall to show whole, so the tile shows the top of the page. */
-.tile.shot img { aspect-ratio: 16 / 25; object-fit: cover; object-position: top; }
+.tile.shot img { object-position: top; }
 
 
 /* Two checkboxes on every image: Keep (top left, lime) and Dock (top right, the source's colour).
@@ -282,3 +282,17 @@ html.static #stale, html.static #count, html.static .lb-queue { display: none !i
 .dock-item, .lb-thumb { border-radius: 6px; overflow: hidden; }
 .src:first-child { border-top-left-radius: var(--r); border-top-right-radius: var(--r); }
 .src:last-child { border-bottom-left-radius: var(--r); border-bottom-right-radius: var(--r); }
+html.static .acts button { display: none !important; }
+
+/* The tools on a thumbnail always sit on one line: small type, tight boxes, and the active ones
+   (Cover, Feature) are marked by colour instead of a longer label. */
+.tile .acts { flex-wrap: nowrap; inset: auto 6px 6px 6px; gap: 1px; }
+.tile .acts button, .tile .acts a { flex: 0 1 auto; min-width: 0; padding: 5px 6px; font-size: 10px; line-height: 1.2; white-space: nowrap; overflow: hidden; }
+
+/* The live site: no Save, and the way to the source is a round arrow in the bottom right corner. */
+html.static .acts a[download] { display: none !important; }
+html.static .tile .acts, html.static .lb-fig .acts { inset: auto 10px 10px auto; margin: 0; }
+html.static .acts .src-link { flex: none; width: 36px; height: 36px; padding: 0; border-radius: 50%; background: #000; color: #fff; font-size: 0; display: grid; place-items: center; overflow: visible; }
+html.static .acts .src-link::before { content: "↗"; font-size: 17px; font-weight: 400; line-height: 1; }
+html.static .acts .src-link:hover { background: var(--lime); color: #000; }
+html.static .lb-fig .acts .src-link { width: 44px; height: 44px; }
