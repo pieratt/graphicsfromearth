@@ -311,6 +311,7 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'PATCH' && seg.length === 3) {
         const body = await readJson(req);
         for (const f of ['name', 'handle', 'bio', 'notes']) if (typeof body[f] === 'string') source[f] = body[f].slice(0, 4000);
+        if (typeof body.public === 'boolean') source.public = body.public; // shown on the published site
         // The image chosen to stand for this source; an id that isn't one of its images clears it.
         if (typeof body.cover === 'string') source.cover = source.images.some((i) => i.id === body.cover) ? body.cover : '';
         save();

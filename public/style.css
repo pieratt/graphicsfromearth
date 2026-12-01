@@ -262,3 +262,9 @@ select.btn { appearance: none; max-width: 150px; }
   .head { flex-wrap: wrap; }
   .batch > header, .viewbar { flex-wrap: wrap; }
 }
+
+/* The published site: the same page with every tool that changes the archive taken away. */
+.tools .btn.is-public { background: var(--lime); color: #000; }
+html.static .chk, html.static .tabs.pick, html.static .xbtn, html.static .tools, html.static .dock,
+html.static .acts button, html.static .panel h3 .quiet, html.static .panel .btn, html.static .batch > header .quiet,
+html.static #stale, html.static #count, html.static .lb-queue { display: none !important; }

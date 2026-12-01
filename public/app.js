@@ -16,7 +16,12 @@ function h(tag, props = {}, ...kids) {
   return el;
 }
 
-const api = (path, method = 'GET', body) =>
+// The published site is this same page, read-only: it reads one data file, its images are
+// resized copies, and nothing on it can change the archive.
+const STATIC = window.GFE_STATIC || null; // { img: base address of the published images }
+if (STATIC) document.documentElement.classList.add('static');
+
+const api = (path, method = 'GET', body) => STATIC ? (path === '/api/sources' ? fetch('data.json').then((r) => r.json()) : Promise.resolve({})) :
   fetch(path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body && JSON.stringify(body) }).then(async (r) => {
     const data = await r.json();
     // The page is newer than the server it is talking to.
@@ -26,8 +31,9 @@ const api = (path, method = 'GET', body) =>
 
 const currentId = () => new URLSearchParams(location.hash.slice(1)).get('s');
 const go = (id) => { location.hash = id ? `s=${id}` : ''; };
-const imgUrl = (s, file) => `/img/${s.id}/${file}`;
-const out = (s, url) => `/go?s=${s.id}&u=${encodeURIComponent(url)}`;
+// small: the grid-sized copy, where the published site has one.
+const imgUrl = (s, file, small) => (STATIC ? `${STATIC.img}/${s.id}/${small ? `t/${/\.gif$/i.test(file) ? file : file.replace(/\.\w+$/, '') + '.webp'}` : file}` : `/img/${s.id}/${file}`);
+const out = (s, url) => (STATIC ? url : `/go?s=${s.id}&u=${encodeURIComponent(url)}`);
 const host = (u) => { try { return new URL(u).host.replace(/^www\./, ''); } catch { return u; } };
 const pretty = (u) => { try { const x = new URL(u); return (x.host.replace(/^www\./, '') + x.pathname).replace(/\/$/, ''); } catch { return u; } };
 const when = (iso) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
@@ -308,7 +314,7 @@ function startShuffle(card, s, cover) {
     loading = true;
     const img = new Image();
     img.onload = img.onerror = () => { loading = false; if (shuffle === mine && img.naturalWidth) el.style.backgroundImage = `url("${img.src}")`; };
-    img.src = imgUrl(s, pick.file);
+    img.src = imgUrl(s, pick.file, true);
   };
   next();
   mine.timer = setInterval(next, 420);
@@ -323,7 +329,7 @@ function renderSidebar() {
   $('#sources').replaceChildren(...list.map((s) => {
     const cover = coverOf(s);
     return h('a', { className: `src${s.id === cur ? ' on' : ''}`, href: `#s=${s.id}`, style: `--c:${colorOf(s)}` },
-      cover && h('span', { className: 'cover', style: cssUrl(imgUrl(s, cover)) }),
+      cover && h('span', { className: 'cover', style: cssUrl(imgUrl(s, cover, true)) }),
       h('span', {}, h('b', {}, s.name), h('small', {}, s.handle ? `@${s.handle}` : s.keys[0] || '')),
       h('span', { className: 'n' }, String(s.images.length)));
   }));
@@ -345,6 +351,7 @@ function pointsList(p, s) {
 
 function researchPanel(s) {
   const r = s.research;
+  if (STATIC && !r?.result) return null;
   const run = () => api(`/api/sources/${s.id}/research`, 'POST');
   const title = (extra) => h('h3', {}, 'Background', extra);
 
@@ -393,7 +400,7 @@ function renderMain() {
     if (!sources.length) {
       main.replaceChildren(h('div', { className: 'empty' },
         h('h2', {}, 'See it. Love it. Keep it.'),
-        h('ol', {},
+        !STATIC && h('ol', {},
           h('li', {}, h('span', {}, 'In Chrome, open ', h('code', {}, 'chrome://extensions'), ', turn on Developer mode, choose “Load unpacked” and select the ', h('code', {}, 'magpie/extension'), ' folder.')),
           h('li', {}, h('span', {}, 'Open a page you love: an Instagram profile, a portfolio, a studio site.')),
           h('li', {}, h('span', {}, 'Click the Magpie button in the toolbar. Everything on it lands here.')))));
@@ -405,7 +412,7 @@ function renderMain() {
       h('div', { className: 'home' }, sources.map((x) => {
         const cover = coverOf(x);
         return h('a', { className: 'card', href: `#s=${x.id}`, style: `--c:${colorOf(x)}`, onmouseenter: (e) => startShuffle(e.currentTarget, x, cover), onmouseleave: stopShuffle },
-          h('span', { className: 'cover', style: cover ? cssUrl(imgUrl(x, cover)) : '' }),
+          h('span', { className: 'cover', style: cover ? cssUrl(imgUrl(x, cover, true)) : '' }),
           h('b', {}, x.name),
           h('small', {}, [x.handle ? `@${x.handle}` : host(x.keys[0] || ''), `${x.images.length.toLocaleString()} images`].filter(Boolean).join(' · ')));
       })));
@@ -426,20 +433,22 @@ function renderMain() {
     },
   }, h('option', { value: '' }, 'Merge into…'), others.map((o) => h('option', { value: o.id }, o.name))) : null;
 
-  const credit = h('div', { className: 'credit', contentEditable: 'plaintext-only', spellcheck: false }, creditLine(s));
+  const credit = h('div', { className: 'credit', contentEditable: STATIC ? 'false' : 'plaintext-only', spellcheck: false }, creditLine(s));
 
   const head = h('div', { className: 'head' },
-    s.avatar && h('div', { className: 'avatar', style: cssUrl(imgUrl(s, s.avatar)) }),
+    s.avatar && h('div', { className: 'avatar', style: cssUrl(imgUrl(s, s.avatar, true)) }),
     h('div', {},
       h('h2', {
-        contentEditable: 'plaintext-only', spellcheck: false, title: 'Click to rename',
+        contentEditable: STATIC ? 'false' : 'plaintext-only', spellcheck: false, title: STATIC ? '' : 'Click to rename',
         onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } },
         onblur: (e) => { const name = e.target.textContent.trim(); if (name && name !== s.name) api(`/api/sources/${s.id}`, 'PATCH', { name }); },
       }, s.name),
       s.handle && h('div', { className: 'handle' }, `@${s.handle}${s.platform ? ` · ${s.platform}` : ''}`),
       s.bio && h('p', { className: 'bio' }, linkify(s.bio, s)),
       h('div', { className: 'chips' }, s.links.map((l) => h('span', { className: 'chip' }, h('a', { href: out(s, l.url), target: '_blank', title: l.url }, pretty(l.url)), xbtn(s, l.url))))),
-    h('div', { className: 'tools' }, mergeSelect,
+    h('div', { className: 'tools' },
+      h('button', { className: `btn${s.public ? ' is-public' : ''}`, title: s.public ? 'This source is included the next time you publish. Click to take it off the public site.' : 'Include this source the next time you publish the public site', onclick: () => { s.public = !s.public; renderMain(); api(`/api/sources/${s.id}`, 'PATCH', { public: s.public }); } }, s.public ? '✓ Public' : 'Make public'),
+      mergeSelect,
       h('button', { className: 'btn', onclick: async () => { if (confirm(`Delete “${s.name}” and its ${s.images.length} saved images? This cannot be undone.`)) { await api(`/api/sources/${s.id}`, 'DELETE'); go(''); } } }, 'Delete')));
 
   const panels = h('div', { className: 'panels' },
@@ -506,7 +515,7 @@ function renderMain() {
         bs.length === 1 && bySite.size > 1 && h('button', { className: 'quiet', title: 'This batch is someone else: move it to its own source', onclick: async () => { const r = await api(`/api/sources/${s.id}/batches/${b.id}/split`, 'POST'); if (r.sourceId) go(r.sourceId); } }, 'Not the same source')),
       // By post: one tile per post, opening its slides. Every image: each slide gets its own tile.
       h('div', { className: `grid${picking ? ` picking ${picking}` : ''}` }, (view === 'all' ? groups.flatMap((g) => g.map((i, idx) => ({ g, cover: i, idx, solo: true }))) : groups.map((g) => ({ g, cover: g[0], idx: 0, solo: g.length === 1 }))).map(({ g, cover, idx, solo }) => {
-        const url = imgUrl(s, cover.file);
+        const url = imgUrl(s, cover.file, true);
         const ids = g.map((i) => i.id);
         const coverQueued = queue.includes(cover.id);
         const nQueued = view === 'all' ? Number(coverQueued) : ids.filter((id) => queue.includes(id)).length;
@@ -639,7 +648,7 @@ function renderLightbox() {
       many && h('button', { className: 'lb-nav', title: 'Next (→)', onclick: () => stepLightbox(1) }, '›')),
     many && h('div', { className: 'lb-strip' }, imgs.map((t, k) => h('button', {
       className: `lb-thumb${k === lb.idx ? ' on' : ''}${q.includes(t.id) ? ' queued' : ''}`,
-      style: cssUrl(imgUrl(s, t.file)), title: `Image ${k + 1}`,
+      style: cssUrl(imgUrl(s, t.file, true)), title: `Image ${k + 1}`,
       onclick: () => { lb.idx = k; renderLightbox(); },
     }, q.includes(t.id) && h('span', {}, '✓')))));
   el.querySelector('.lb-thumb.on')?.scrollIntoView({ block: 'nearest', inline: 'center' });
@@ -664,7 +673,9 @@ async function load() {
 }
 
 addEventListener('hashchange', render);
-const events = new EventSource('/api/events');
-events.onmessage = load;
-events.addEventListener('progress', (e) => status(JSON.parse(e.data)));
+if (!STATIC) {
+  const events = new EventSource('/api/events');
+  events.onmessage = load;
+  events.addEventListener('progress', (e) => status(JSON.parse(e.data)));
+}
 load();

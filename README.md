@@ -46,3 +46,19 @@ See `lib/match.mjs`. Each source keeps identity keys: `instagram.com/handle` on 
 - Instagram: Magpie reads the post data Instagram's own page loads. On a profile, a click scrolls the page to load up to 120 more posts, then collects every image of every loaded post, including all carousel slides at full size. Click again to go 120 posts deeper; it stops at the end of the profile. With a single post open, it collects just that post. Videos are skipped.
 - After installing or updating the extension, reload any open Instagram tabs once. Instagram changes its pages often, so this is the part most likely to need upkeep.
 - `npm test` runs the grouping tests.
+
+## The public site
+
+graphicsfromearth.com is a read-only copy of this archive, served by Vercel from the `site` folder.
+
+1. On a source, scroll to its bio and press **Make public**. Only sources marked this way are published.
+2. Run `npm run publish`. It makes web copies of those sources' images (JPEGs and WebPs up to 2400px are used as they are; PNGs and anything larger become WebP), uploads the new ones to Vercel Blob, removes ones no longer published, and rewrites `site/`.
+3. Commit and push `site/`. Vercel puts it live.
+
+Uploading needs the Blob store's token in a file named `.env` beside `package.json` (it is never committed):
+
+```
+BLOB_READ_WRITE_TOKEN=...
+```
+
+It also needs `cwebp` (`brew install webp`). Without a token, `npm run publish` only builds `dist/`, a complete local copy you can open with any static file server.
