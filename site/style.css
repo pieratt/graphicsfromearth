@@ -268,3 +268,8 @@ select.btn { appearance: none; max-width: 150px; }
 html.static .chk, html.static .tabs.pick, html.static .xbtn, html.static .tools, html.static .dock,
 html.static .acts button, html.static .panel h3 .quiet, html.static .panel .btn, html.static .batch > header .quiet,
 html.static #stale, html.static #count, html.static .lb-queue { display: none !important; }
+
+/* Publish: quiet when the live site is up to date, lime when there is something to put live. */
+#publish { flex: none; align-self: stretch; margin: 0 -18px 0 0; padding: 0 14px; white-space: nowrap; border: 0; border-radius: 0; background: none; color: var(--mute); font-size: 12px; font-weight: 700; }
+#publish:hover { background: var(--block-2); color: var(--ink); }
+#publish.dirty { background: var(--lime); color: #000; }

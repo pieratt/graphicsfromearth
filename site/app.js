@@ -669,11 +669,23 @@ async function load() {
   const data = await api('/api/sources');
   sources = data.sources;
   $('#stale').hidden = !data.extensionStale;
+  if (!STATIC) {
+    const pub = $('#publish');
+    pub.hidden = false;
+    pub.classList.toggle('dirty', !!data.unpublished);
+    pub.textContent = data.unpublished ? 'Publish' : 'Live ✓';
+    pub.title = data.unpublished ? 'Your Public sources have changed since the last publish. Click to put the changes live on graphicsfromearth.com.' : 'The live site matches your Public sources. Click to publish again anyway.';
+  }
   if (editing) renderSidebar(); else render();
 }
 
 addEventListener('hashchange', render);
 if (!STATIC) {
+  $('#publish').addEventListener('click', async () => {
+    status('Publishing…');
+    const r = await api('/api/publish', 'POST');
+    if (r.error) toast(r.error);
+  });
   const events = new EventSource('/api/events');
   events.onmessage = load;
   events.addEventListener('progress', (e) => status(JSON.parse(e.data)));
