@@ -44,10 +44,12 @@ const coverOf = (s) => (s.cover && s.images.find((i) => i.id === s.cover) || s.i
 // Each source gets the next colour along the spectrum, in the order it joined the archive, so
 // adding a source extends the run instead of reshuffling the ones already there.
 const HUE_START = 28, HUE_STEP = 23;
-function colorOf(s) {
+function toneOf(s) {
   const rank = sources.filter((x) => (x.createdAt || '') < (s.createdAt || '')).length;
-  return `oklch(0.63 0.115 ${(((HUE_START - rank * HUE_STEP) % 360) + 360) % 360})`;
+  return { color: `oklch(0.63 0.115 ${(((HUE_START - rank * HUE_STEP) % 360) + 360) % 360})`, ink: '#fff' };
 }
+const colorOf = (s) => toneOf(s).color;
+const paint = (s) => { const t = toneOf(s); return `--c:${t.color};--t:${t.ink}`; };
 // Featured images are shown at double width; the rest of the grid flows around them.
 const featuredOf = (s) => (s.featured || []).filter((id) => s.images.some((i) => i.id === id));
 function toggleFeatured(s, id) {
@@ -392,15 +394,11 @@ function renderSidebar() {
   const q = filter.toLowerCase();
   const list = sources.filter((s) => !q || `${s.name} ${s.handle} ${s.bio} ${s.keys.join(' ')}`.toLowerCase().includes(q));
   $('#count').textContent = sources.length ? String(sources.length) : '';
-  // On a phone the list is a dropdown; its button shows where you are, in that source's colour.
-  const here = sources.find((s) => s.id === cur);
-  const toggle = $('#navtoggle');
-  toggle.textContent = here ? here.name : `All ${sources.length} sources`;
-  toggle.style.setProperty('--c', here ? colorOf(here) : '');
-  if (!here) toggle.style.removeProperty('--c');
-  $('#sources').replaceChildren(...list.map((s) => {
+  // The first row leads home; it only shows on phones, where the title no longer does.
+  const homeRow = h('a', { className: 'src home-row', href: '#' }, h('span', {}, h('b', {}, 'All sources'), h('small', {}, 'Front page')), h('span', { className: 'n' }, String(sources.length)));
+  $('#sources').replaceChildren(homeRow, ...list.map((s) => {
     const cover = coverOf(s);
-    return h('a', { className: `src${s.id === cur ? ' on' : ''}`, href: `#s=${s.id}`, style: `--c:${colorOf(s)}` },
+    return h('a', { className: `src${s.id === cur ? ' on' : ''}`, href: `#s=${s.id}`, style: paint(s) },
       cover && h('span', { className: 'cover', style: cssUrl(imgUrl(s, cover, true)) }),
       h('span', {}, h('b', {}, s.name), h('small', {}, s.handle ? `@${s.handle}` : s.keys[0] || '')),
       h('span', { className: 'n' }, String(s.images.length)));
@@ -467,6 +465,7 @@ function renderMain() {
   if (!s) {
     document.title = 'Graphics from Earth';
     document.documentElement.style.removeProperty('--accent');
+    document.documentElement.style.removeProperty('--accent-ink');
     delete main.dataset.id;
     main.className = '';
     if (!sources.length) {
@@ -483,7 +482,7 @@ function renderMain() {
     main.replaceChildren(
       h('div', { className: 'home' }, sources.map((x) => {
         const cover = coverOf(x);
-        return h('a', { className: 'card', href: `#s=${x.id}`, style: `--c:${colorOf(x)}`, onmouseenter: (e) => startShuffle(e.currentTarget, x, cover), onmouseleave: stopShuffle },
+        return h('a', { className: 'card', href: `#s=${x.id}`, style: paint(x), onmouseenter: (e) => startShuffle(e.currentTarget, x, cover), onmouseleave: stopShuffle },
           h('span', { className: 'cover', style: cover ? cssUrl(imgUrl(x, cover, true)) : '' }),
           h('b', {}, x.name),
           h('small', {}, [x.handle ? `@${x.handle}` : host(x.keys[0] || ''), `${x.images.length.toLocaleString()} images`].filter(Boolean).join(' · ')));
@@ -494,6 +493,7 @@ function renderMain() {
   document.title = `${s.name} · Graphics from Earth`;
   main.className = '';
   document.documentElement.style.setProperty('--accent', colorOf(s)); // the page takes its source's colour
+  document.documentElement.style.setProperty('--accent-ink', toneOf(s).ink);
 
   const others = sources.filter((x) => x !== s);
   const mergeSelect = others.length ? h('select', {
@@ -767,9 +767,11 @@ async function load() {
   if (editing) renderSidebar(); else render();
 }
 
-$('#navtoggle').addEventListener('click', (e) => e.currentTarget.setAttribute('aria-expanded', String(e.currentTarget.getAttribute('aria-expanded') !== 'true')));
-addEventListener('hashchange', () => $('#navtoggle').setAttribute('aria-expanded', 'false')); // picking one closes it
-$('#sources').addEventListener('click', () => $('#navtoggle').setAttribute('aria-expanded', 'false'));
+// On a phone the title is the dropdown: tapping it opens and closes the list instead of going home.
+const phone = matchMedia('(max-width: 820px)');
+$('#sidebar header').addEventListener('click', (e) => { if (phone.matches) { e.preventDefault(); $('#sidebar').classList.toggle('open'); } });
+$('#sources').addEventListener('click', () => $('#sidebar').classList.remove('open')); // picking one closes it
+addEventListener('hashchange', () => $('#sidebar').classList.remove('open'));
 addEventListener('hashchange', render);
 if (!STATIC) {
   $('#publish').addEventListener('click', async () => {
