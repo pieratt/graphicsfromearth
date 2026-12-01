@@ -106,7 +106,7 @@ function layoutGrids() {
   for (const g of document.querySelectorAll('.grid')) {
     const W = g.clientWidth;
     if (!W) continue;
-    const cols = Math.max(1, Math.floor((W + GRID_GAP) / (GRID_COL + GRID_GAP)));
+    const cols = Math.max(3, Math.floor((W + GRID_GAP) / (GRID_COL + GRID_GAP))); // never fewer than three across, phones included
     const colW = (W - GRID_GAP * (cols - 1)) / cols;
     g.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
     for (const t of g.children) layoutTile(t, colW, cols);
@@ -264,8 +264,7 @@ function linkify(text, s) {
 
 // ---------- grid view ----------
 // Every image is the default; 'posts' collapses each post to one tile.
-let view = localStorage.getItem('magpie-grid') === 'posts' ? 'posts' : 'all';
-function setView(v) { view = v; localStorage.setItem('magpie-grid', v); renderMain(); }
+const view = 'all'; // every image gets its own tile (the one-per-post view was removed)
 
 // A source can be narrowed to one kind of thing: its images or its full-page screenshots.
 const typeOf = new Map(); // source id -> 'all' | 'images' | 'shots'
@@ -393,6 +392,12 @@ function renderSidebar() {
   const q = filter.toLowerCase();
   const list = sources.filter((s) => !q || `${s.name} ${s.handle} ${s.bio} ${s.keys.join(' ')}`.toLowerCase().includes(q));
   $('#count').textContent = sources.length ? String(sources.length) : '';
+  // On a phone the list is a dropdown; its button shows where you are, in that source's colour.
+  const here = sources.find((s) => s.id === cur);
+  const toggle = $('#navtoggle');
+  toggle.textContent = here ? here.name : `All ${sources.length} sources`;
+  toggle.style.setProperty('--c', here ? colorOf(here) : '');
+  if (!here) toggle.style.removeProperty('--c');
   $('#sources').replaceChildren(...list.map((s) => {
     const cover = coverOf(s);
     return h('a', { className: `src${s.id === cur ? ' on' : ''}`, href: `#s=${s.id}`, style: `--c:${colorOf(s)}` },
@@ -546,10 +551,7 @@ function renderMain() {
       h('button', { className: picking === 'keep' ? 'on' : '', title: 'Click the images worth keeping; everything else can then be deleted in one go', onclick: () => { picking = picking === 'keep' ? false : 'keep'; renderMain(); } }, picking === 'keep' ? 'Picking keepers' : 'Pick keepers', picking === 'keep' && kept.length > 0 && h('i', {}, kept.length.toLocaleString())),
       picking === 'keep' && kept.length > 0 && h('button', { className: 'prune', title: 'Delete every image that is not a keeper, queued, or the cover', onclick: () => prune(s) }, `Delete the other ${leftover.toLocaleString()}`),
       h('button', { className: picking === 'drop' ? 'on drop' : '', title: 'Click the images to get rid of; only those are deleted', onclick: () => { picking = picking === 'drop' ? false : 'drop'; renderMain(); } }, picking === 'drop' ? 'Picking deletions' : 'Pick deletions', picking === 'drop' && dropped.length > 0 && h('i', {}, dropped.length.toLocaleString())),
-      picking === 'drop' && dropped.length > 0 && h('button', { className: 'prune', title: 'Delete the picked images and keep everything else', onclick: () => dropPicked(s) }, `Delete these ${dropped.length.toLocaleString()}`)),
-    hidden > 0 && h('nav', { className: 'tabs view' },
-      h('button', { className: view === 'all' ? 'on' : '', title: `All ${s.images.length} images from ${allGroups.length} posts`, onclick: () => setView('all') }, 'Every image'),
-      h('button', { className: view === 'posts' ? 'on' : '', title: `${allGroups.length} posts, with the rest of each post's images stacked behind the first`, onclick: () => setView('posts') }, 'One per post'))) : null;
+      picking === 'drop' && dropped.length > 0 && h('button', { className: 'prune', title: 'Delete the picked images and keep everything else', onclick: () => dropPicked(s) }, `Delete these ${dropped.length.toLocaleString()}`))) : null;
   // One section per site: every capture of the same site (its different pages, repeat visits)
   // is shown together, with the images from each page kept side by side.
   const bySite = new Map();
@@ -765,6 +767,9 @@ async function load() {
   if (editing) renderSidebar(); else render();
 }
 
+$('#navtoggle').addEventListener('click', (e) => e.currentTarget.setAttribute('aria-expanded', String(e.currentTarget.getAttribute('aria-expanded') !== 'true')));
+addEventListener('hashchange', () => $('#navtoggle').setAttribute('aria-expanded', 'false')); // picking one closes it
+$('#sources').addEventListener('click', () => $('#navtoggle').setAttribute('aria-expanded', 'false'));
 addEventListener('hashchange', render);
 if (!STATIC) {
   $('#publish').addEventListener('click', async () => {
