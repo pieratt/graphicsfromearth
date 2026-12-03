@@ -600,6 +600,7 @@ function renderMain() {
   const viewSwitch = s.images.length ? h('div', { className: 'viewbar' },
     mixed && h('nav', { className: 'tabs types' }, tab('all', 'All', s.images.length), tab('images', 'Images', nImages), tab('shots', 'Full pages', nShots)),
     h('nav', { className: 'tabs pick' },
+      h('button', { className: `pub${s.public ? ' on' : ''}`, title: s.public ? 'This source is on the public site (after the next publish). Click to take it off.' : 'Put this source on the public site at the next publish', onclick: () => { s.public = !s.public; renderMain(); api(`/api/sources/${s.id}`, 'PATCH', { public: s.public }); } }, s.public ? '✓ Public' : 'Make public'),
       canUndo > 0 && h('button', { className: 'undo', title: 'Bring back the last thing you deleted (⌘Z)', onclick: undo }, '↩ Undo'),
       rank.size > 0 && h('button', { title: 'Forget the order you made by dragging and go back to images grouped by page', onclick: () => { if (confirm('Go back to the automatic order for this source? Your hand-made order will be forgotten.')) { s.order = []; renderMain(); api(`/api/sources/${s.id}/order`, 'PUT', { ids: [] }); } } }, 'Reset order'),
       h('button', { className: picking === 'keep' ? 'on' : '', title: 'Click the images worth keeping; everything else can then be deleted in one go', onclick: () => { picking = picking === 'keep' ? false : 'keep'; renderMain(); } }, picking === 'keep' ? 'Picking keepers' : 'Pick keepers', picking === 'keep' && kept.length > 0 && h('i', {}, kept.length.toLocaleString())),
