@@ -59,6 +59,58 @@ function toggleFeatured(s, id) {
   api(`/api/sources/${s.id}/featured`, 'PUT', { ids: s.featured });
 }
 
+// ---------- Instagram ----------
+// The dock as one Instagram post. Nothing is posted from here until "Post now" is pressed on
+// the panel, which shows the very images and caption that will go up.
+function instagramCaption(s) {
+  const r = s.research?.result;
+  const ig = (/instagram/i.test(s.platform || '') && s.handle) || (r?.accounts || []).find((a) => /instagram/i.test(`${a.platform} ${a.url}`))?.handle || '';
+  const site = r?.website || s.links.map((l) => l.url).find((u) => !PLACES[host(u).toLowerCase()] && !PLATFORMS.test(host(u).toLowerCase().split('.').slice(-2).join('.')));
+  return [`${s.name}${ig ? ` (@${String(ig).replace(/^@/, '')})` : ''}`, site ? pretty(site).split('/')[0] : ''].filter(Boolean).join('\n');
+}
+async function openInstagram(s) {
+  document.querySelector('#igpanel')?.remove();
+  let pad = localStorage.getItem('magpie-ig-pad') || 'FFFFFF';
+  let prepared = null, busy = false;
+  const caption = h('textarea', { rows: 5, maxLength: 2200, spellcheck: true }, instagramCaption(s));
+  const strip = h('div', { className: 'ig-strip' });
+  const note = h('p', { className: 'ig-note' });
+  const post = h('button', { className: 'btn', disabled: true }, 'Post now');
+  const close = () => panel.remove();
+  const padBtn = (hex, label) => h('button', { className: `ig-pad${pad === hex ? ' on' : ''}`, 'data-pad': hex, onclick: () => { pad = hex; localStorage.setItem('magpie-ig-pad', hex); panel.querySelectorAll('.ig-pad').forEach((b) => b.classList.toggle('on', b.dataset.pad === hex)); make(); } }, label);
+  const panel = h('div', { id: 'igpanel', onclick: (e) => { if (e.target === panel && !busy) close(); } },
+    h('div', { className: 'ig-box' },
+      h('header', {}, h('b', {}, 'Post to Instagram'), h('button', { className: 'quiet', onclick: () => { if (!busy) close(); } }, 'Cancel')),
+      strip, note,
+      h('div', { className: 'ig-row' }, h('span', {}, 'Space around images'), padBtn('FFFFFF', 'White'), padBtn('000000', 'Black')),
+      h('label', {}, 'Caption', caption),
+      h('div', { className: 'ig-row end' }, post)));
+  document.body.append(panel);
+
+  async function make() {
+    prepared = null; post.disabled = true;
+    strip.replaceChildren(h('span', { className: 'ig-wait' }, h('span', { className: 'spin' }), 'Preparing the images…'));
+    const r = await api(`/api/sources/${s.id}/instagram/prepare`, 'POST', { pad });
+    if (r.error) { strip.replaceChildren(h('span', { className: 'ig-wait' }, r.error)); return; }
+    prepared = r;
+    strip.replaceChildren(...r.images.map((i, n) => h('figure', {}, h('img', { src: imgUrl(s, i.file), alt: '' }), h('figcaption', {}, String(n + 1)))));
+    const padded = r.images.filter((i) => i.padded).length;
+    note.textContent = `${r.images.length} image${r.images.length === 1 ? '' : 's'}, shown exactly as they will be posted. Instagram gives a whole post the shape of its first image${padded ? `, so ${padded} ${padded === 1 ? 'has' : 'have'} space added around ${padded === 1 ? 'it' : 'them'} rather than being cropped` : ''}.`;
+    post.disabled = false;
+  }
+  post.onclick = async () => {
+    if (!prepared || busy) return;
+    busy = true; post.disabled = true; post.textContent = 'Posting…';
+    const r = await api(`/api/sources/${s.id}/instagram/publish`, 'POST', { files: prepared.images.map((i) => i.file), caption: caption.value });
+    busy = false; status('');
+    if (r.error) { post.disabled = false; post.textContent = 'Post now'; note.textContent = `Not posted: ${r.error}`; return; }
+    panel.querySelector('.ig-box').replaceChildren(
+      h('header', {}, h('b', {}, 'Posted'), h('button', { className: 'quiet', onclick: close }, 'Close')),
+      h('p', { className: 'ig-note' }, 'It is up on Instagram. ', h('a', { href: r.permalink, target: '_blank' }, 'Open the post ↗')));
+  };
+  make();
+}
+
 // ---------- delete and undo ----------
 let canUndo = 0;
 function deleteImage(s, id) {
@@ -356,6 +408,7 @@ function dock(s, getCredit) {
     h('div', { className: 'dock-acts' },
       h('button', { className: 'btn primary', onclick: () => copyQueue(s) }, `Copy ${n} image${n === 1 ? '' : 's'}`),
       h('button', { className: 'btn', onclick: () => copyText(getCredit(), 'Credit copied') }, 'Copy credit'),
+      h('button', { className: 'btn', title: 'See exactly what would be posted, then confirm', onclick: () => openInstagram(s) }, 'Post to Instagram'),
       h('button', { className: 'quiet', onclick: () => setQueue(s, []) }, 'Clear')));
 }
 
@@ -484,8 +537,9 @@ function renderMain() {
         const cover = coverOf(x);
         return h('a', { className: 'card', href: `#s=${x.id}`, style: paint(x), onmouseenter: (e) => startShuffle(e.currentTarget, x, cover), onmouseleave: stopShuffle },
           h('span', { className: 'cover', style: cover ? cssUrl(imgUrl(x, cover, true)) : '' }),
-          h('b', {}, x.name),
-          h('small', {}, [x.handle ? `@${x.handle}` : host(x.keys[0] || ''), `${x.images.length.toLocaleString()} images`].filter(Boolean).join(' · ')));
+          h('span', { className: 'label' },
+            h('b', {}, x.name),
+            h('small', {}, [x.handle ? `@${x.handle}` : host(x.keys[0] || ''), `${x.images.length.toLocaleString()} images`].filter(Boolean).join(' · '))));
       })));
     window.scrollTo(0, 0);
     return;
