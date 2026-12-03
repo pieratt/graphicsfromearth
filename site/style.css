@@ -384,17 +384,17 @@ button:hover, .btn:hover, .acts a:hover, .tabs button:hover, .jump:hover { borde
 html.static #igpanel { display: none; }
 
 /* A front-page card is two shapes: the cover and, beneath it, its label. Pointing at the card
-   turns the cover into a full circle and the label into a pill. */
+   rounds the cover into a soft square of its own and the label into a pill. */
 .card, .card:hover { background: none; overflow: visible; border-radius: 0; }
-.card .cover { border-radius: var(--r) var(--r) 0 0; clip-path: circle(150% at 50% 50%); transition: clip-path .07s ease, border-radius .07s ease; }
-.card:hover .cover { opacity: 1; clip-path: circle(calc((var(--u) * 4 - 1px) / 2) at 50% 50%); }
+.card .cover { border-radius: var(--r) var(--r) 0 0; transition: border-radius .07s ease; }
+.card:hover .cover { opacity: 1; border-radius: 32px; } /* a rounded square of its own, apart from the label */
 .card .label { display: block; height: var(--u); overflow: hidden; background: var(--c, var(--block)); border-radius: 0 0 var(--r) var(--r); transition: border-radius .07s ease; }
 .card:hover .label { border-radius: calc(var(--u) / 2); }
 .card:hover .label b, .card:hover .label small { padding-left: 26px; padding-right: 26px; }
 .card .label b, .card .label small { transition: padding .07s ease; }
 @media (max-width: 820px) {
   .card .label { height: auto; }
-  .card:hover .cover { clip-path: circle(50% at 50% 50%); }
+  .card:hover .cover { border-radius: 18px; }
   .card:hover .label { border-radius: 999px; }
   .card:hover .label b, .card:hover .label small { padding-left: 14px; padding-right: 14px; }
 }
@@ -403,3 +403,7 @@ html.static #igpanel { display: none; }
 .tabs.pick .pub { color: var(--ink); }
 .tabs.pick .pub.on { background: var(--lime); color: #000; }
 html.static .tabs .pub { display: none; }
+
+/* List rows round off on hover, like the front-page cards. */
+.src { transition: border-radius .07s ease; }
+.src:hover { border-radius: 32px; }
