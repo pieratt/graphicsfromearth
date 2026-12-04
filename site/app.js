@@ -29,8 +29,44 @@ const api = (path, method = 'GET', body) => STATIC ? (path === '/api/sources' ? 
     return data;
   });
 
-const currentId = () => new URLSearchParams(location.hash.slice(1)).get('s');
-const go = (id) => { location.hash = id ? `s=${id}` : ''; };
+// Two panes, one each side of the list: side 0 (left, "s" in the address) and side 1 (right, "r").
+// Each opens a source of its own. A phone has only the first.
+const phone = matchMedia('(max-width: 820px)');
+const KEYS = ['s', 'r'];
+const params = () => new URLSearchParams(location.hash.slice(1));
+const idOn = (side) => (side && phone.matches ? null : params().get(KEYS[side]));
+// One side can be expanded to fill the window ("x" in the address); the list then sits at the
+// far edge and the other side waits, as it was, until the expanded one is collapsed.
+const expanded = () => (phone.matches ? null : { 0: 0, 1: 1 }[params().get('x')] ?? null);
+const setExpanded = (side) => { const p = params(); if (side == null) p.delete('x'); else p.set('x', String(side)); location.hash = p.toString(); };
+// Where the list stands between the two sides when neither is expanded: 0.5 is the middle.
+// Dragging either edge of the list moves it, and the choice is remembered on this computer.
+const SPLIT_KEY = 'gfe-split';
+const splitNow = () => { let f = NaN; try { f = parseFloat(localStorage.getItem(SPLIT_KEY)); } catch {} return f > 0.04 && f < 0.96 ? f : 0.5; };
+function applyExpanded() {
+  const x = expanded();
+  document.body.classList.toggle('x0', x === 0);
+  document.body.classList.toggle('x1', x === 1);
+  const f = splitNow();
+  document.body.style.gridTemplateColumns = x == null && !phone.matches && Math.abs(f - 0.5) > 0.004 ? `minmax(0, ${f}fr) var(--side) minmax(0, ${1 - f}fr)` : '';
+  return x;
+}
+// The two big buttons at the top of every pane. ✕ puts this side away, so the other fills the
+// window; Expand does the opposite; on a side that already fills the window it reads Collapse.
+function paneButtons(side) {
+  const isWide = expanded() === side;
+  return [
+    h('button', { className: 'hide', title: 'Hide this side: the other one takes the whole window', 'aria-label': 'Hide this side', onclick: () => setExpanded(1 - side) }, '✕'),
+    h('button', { className: `grow${isWide ? ' on' : ''}`, title: isWide ? 'Back to two sides, with the list between them' : 'Give this side the whole window', onclick: () => setExpanded(isWide ? null : side) },
+      isWide ? (side ? '→ Collapse' : 'Collapse ←') : (side ? '← Expand' : 'Expand →')),
+  ];
+}
+const hashFor = (side, id) => { const p = params(); if (id) p.set(KEYS[side], id); else p.delete(KEYS[side]); return `#${p}`; };
+const go = (id, side = 0) => { location.hash = hashFor(side, id).slice(1); };
+const paneEls = () => [$('#main'), $('#main2')];
+// What scrolls: each pane on a wide screen, the window on a phone.
+const getY = (main) => (phone.matches ? window.scrollY : main.scrollTop);
+const setY = (main, y, smooth) => (phone.matches ? window : main).scrollTo({ top: y, behavior: smooth ? 'smooth' : 'instant' });
 // small: the grid-sized copy, where the published site has one.
 const imgUrl = (s, file, small) => (STATIC ? `${STATIC.img}/${s.id}/${small ? `t/${/\.gif$/i.test(file) ? file : file.replace(/\.\w+$/, '') + '.webp'}` : file}` : `/img/${s.id}/${file}`);
 const out = (s, url) => (STATIC ? url : `/go?s=${s.id}&u=${encodeURIComponent(url)}`);
@@ -117,7 +153,7 @@ function deleteImage(s, id) {
 async function undo() {
   if (STATIC) return;
   const r = await api('/api/undo', 'POST');
-  toast(r.error || `Brought back ${r.restored} image${r.restored === 1 ? '' : 's'}${r.sourceId !== currentId() ? ` in ${r.name}` : ''}`);
+  toast(r.error || `Brought back ${r.restored} image${r.restored === 1 ? '' : 's'}${![idOn(0), idOn(1)].includes(r.sourceId) ? ` in ${r.name}` : ''}`);
 }
 addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !e.target.isContentEditable && e.target.tagName !== 'INPUT') { e.preventDefault(); undo(); }
@@ -152,6 +188,8 @@ function layoutTile(t, colW, cols) {
   t.style.gridRowEnd = `span ${Math.max(40, Math.round(width * hgt / w)) + GRID_GAP}`;
 }
 function layoutGrids() {
+  // The big name sits just under its pane's top bar, however tall that bar is.
+  for (const b of document.querySelectorAll('.bigname')) { const bar = b.previousElementSibling; if (bar?.offsetHeight) b.style.top = `${bar.offsetHeight + (phone.matches ? 64 : 0)}px`; }
   for (const g of document.querySelectorAll('.grid')) {
     const W = g.clientWidth;
     if (!W) continue;
@@ -321,7 +359,7 @@ const isShot = (i) => i.kind === 'screenshot';
 
 // ---------- keepers ----------
 // Saying yes is quicker than saying no: pick the images worth keeping, then drop the rest at once.
-let picking = false; // false | 'keep' (pick what stays) | 'drop' (pick what goes)
+const pickMode = [false, false]; // per side: false | 'keep' (pick what stays) | 'drop' (pick what goes)
 // The reverse of keepers: images marked to go. Only held while the page is open.
 const dropSets = new Map(); // source id -> Set of image ids
 const dropOf = (s) => [...(dropSets.get(s.id) || [])].filter((id) => s.images.some((i) => i.id === id));
@@ -331,7 +369,7 @@ async function dropPicked(s) {
   if (!confirm(`Delete the ${ids.length.toLocaleString()} picked image${ids.length === 1 ? '' : 's'} from “${s.name}” and keep the other ${(s.images.length - ids.length).toLocaleString()}?\n\nThe deleted files are moved to magpie/data/trash.`)) return;
   const r = await api(`/api/sources/${s.id}/prune`, 'POST', { drop: ids });
   dropSets.delete(s.id);
-  picking = false;
+  pickMode.fill(false);
   toast(r.error || `${r.deleted.toLocaleString()} deleted, ${r.kept.toLocaleString()} kept`);
 }
 const keepOf = (s) => (s.keep || []).filter((id) => s.images.some((i) => i.id === id));
@@ -349,7 +387,7 @@ async function prune(s) {
   if (!going) return toast('Nothing to delete: every image is a keeper');
   if (!confirm(`Delete ${going.toLocaleString()} image${going === 1 ? '' : 's'} from “${s.name}” and keep ${(s.images.length - going).toLocaleString()}?\n\nKept: your keepers, anything in the queue, and the cover. The deleted files are moved to magpie/data/trash.`)) return;
   const r = await api(`/api/sources/${s.id}/prune`, 'POST');
-  picking = false;
+  pickMode.fill(false);
   toast(r.error || `${r.deleted.toLocaleString()} deleted, ${r.kept.toLocaleString()} kept`);
 }
 
@@ -440,7 +478,8 @@ function startShuffle(card, s, cover) {
 
 // ---------- sidebar ----------
 function renderSidebar() {
-  const cur = currentId();
+  const open = [idOn(0), idOn(1)];
+  const wide = expanded(); // with one side expanded, a whole row opens on that side
   const q = filter.toLowerCase();
   const list = sources.filter((s) => !q || `${s.name} ${s.handle} ${s.bio} ${s.keys.join(' ')}`.toLowerCase().includes(q));
   $('#count').textContent = sources.length ? String(sources.length) : '';
@@ -448,12 +487,32 @@ function renderSidebar() {
   const homeRow = h('a', { className: 'src home-row', href: '#' }, h('span', {}, h('b', {}, 'All sources'), h('small', {}, 'Front page')), h('span', { className: 'n' }, String(sources.length)));
   $('#sources').replaceChildren(homeRow, ...list.map((s) => {
     const cover = coverOf(s);
-    return h('a', { className: `src${s.id === cur ? ' on' : ''}`, href: `#s=${s.id}`, style: paint(s) },
+    // Each half of a row opens the source on its own side; clicking the open half closes it.
+    const half = (side) => h('a', { className: `half ${wide == null ? (side ? 'r' : 'l') : 'full'}${open[side] === s.id ? ' on' : ''}`, href: hashFor(side, open[side] === s.id ? '' : s.id), title: open[side] === s.id ? `Close ${s.name} on the ${side ? 'right' : 'left'}` : `Open ${s.name} on the ${side ? 'right' : 'left'}`, 'aria-label': `${s.name}, ${side ? 'right' : 'left'} side` });
+    return h('div', { className: `src${open.includes(s.id) ? ' on' : ''}`, style: paint(s),
+      // Hovering a row picks its cover out on the front grids: every other cover fades back.
+      onmouseenter: () => { for (const c of document.querySelectorAll('.card')) c.classList.toggle('dim', c.dataset.id !== s.id); },
+      onmouseleave: () => { for (const c of document.querySelectorAll('.card.dim')) c.classList.remove('dim'); } },
       cover && h('span', { className: 'cover', style: cssUrl(imgUrl(s, cover, true)) }),
       h('span', {}, h('b', {}, s.name), h('small', {}, s.handle ? `@${s.handle}` : s.keys[0] || '')),
-      h('span', { className: 'n' }, String(s.images.length)));
+      h('span', { className: 'n' }, String(s.images.length)),
+      wide == null ? [half(0), half(1)] : half(wide));
   }));
+  syncThumb();
 }
+
+// The list's own scroll marker: where you are in a list too long for the window.
+function syncThumb() {
+  const n = $('#sources'), t = $('#navthumb');
+  const over = n.scrollHeight - n.clientHeight;
+  t.hidden = over <= 1 || phone.matches;
+  if (t.hidden) return;
+  const size = Math.max(24, n.clientHeight * n.clientHeight / n.scrollHeight);
+  t.style.height = `${size}px`;
+  t.style.top = `${n.offsetTop + (n.clientHeight - size) * (n.scrollTop / over)}px`;
+}
+$('#sources').addEventListener('scroll', syncThumb, { passive: true });
+addEventListener('resize', syncThumb);
 
 // ---------- research ----------
 // The quick-read facts: each one appears only if the research could back it up.
@@ -509,15 +568,25 @@ function researchPanel(s) {
 }
 
 // ---------- source view ----------
-function renderMain() {
-  const s = sources.find((x) => x.id === currentId());
-  const main = $('#main');
+function renderMain(sides = [0, 1]) {
+  const shown = [0, 1].map((side) => sources.find((x) => x.id === idOn(side)));
+  const lead = shown[0] || shown[1];
+  document.title = lead ? `${lead.name} · Graphics from Earth` : 'Graphics from Earth';
+  // The lightbox and other overlays take the colour of the first open source.
+  for (const [k, v] of [['--accent', lead && colorOf(lead)], ['--accent-ink', lead && toneOf(lead).ink]]) v ? document.documentElement.style.setProperty(k, v) : document.documentElement.style.removeProperty(k);
+  paneEls().forEach((main, side) => { if (sides.includes(side)) renderPane(main, side, shown[side]); });
+  layoutGrids();
+  syncJump();
+}
+function renderPane(main, side, s) {
+  if (side && phone.matches) { main.replaceChildren(); return; }
   if (!s) {
-    document.title = 'Graphics from Earth';
-    document.documentElement.style.removeProperty('--accent');
-    document.documentElement.style.removeProperty('--accent-ink');
+    main.style.removeProperty('--accent');
+    main.style.removeProperty('--accent-ink');
+    const was = main.dataset.id;
     delete main.dataset.id;
-    main.className = '';
+    if (!sources.length) delete main.dataset.home;
+    main.className = 'pane';
     if (!sources.length) {
       main.replaceChildren(h('div', { className: 'empty' },
         h('h2', {}, 'See it. Love it. Keep it.'),
@@ -528,23 +597,31 @@ function renderMain() {
       return;
     }
     // Home: every source as a cover, newest first (the order the sidebar uses).
-    main.className = 'is-home';
+    // Left alone when nothing it shows has changed, so work on the other side never disturbs it.
+    const sig = JSON.stringify([phone.matches, expanded(), sources.map((x) => [x.id, x.name, x.handle, coverOf(x), x.images.length])]);
+    if (main.dataset.home === sig) return;
+    main.dataset.home = sig;
+    main.className = 'pane is-home';
     main.replaceChildren(
-      h('div', { className: 'home' }, sources.map((x) => {
+      h('div', { className: 'viewbar home-bar' }, ...paneButtons(side), h('span', { className: 'bar-title' }, 'All sources')),
+      // The covers are dealt out between the two sides, always the same way, so what one side
+      // does never changes the other.
+      h('div', { className: 'home' }, sources.filter((_, n) => phone.matches || expanded() === side || n % 2 === side).map((x) => {
         const cover = coverOf(x);
-        return h('a', { className: 'card', href: `#s=${x.id}`, style: paint(x), onmouseenter: (e) => startShuffle(e.currentTarget, x, cover), onmouseleave: stopShuffle },
+        return h('a', { className: 'card', 'data-id': x.id, href: hashFor(side, x.id), onclick: (e) => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); go(x.id, side); }, style: paint(x), onmouseenter: (e) => startShuffle(e.currentTarget, x, cover), onmouseleave: stopShuffle },
           h('span', { className: 'cover', style: cover ? cssUrl(imgUrl(x, cover, true)) : '' }),
           h('span', { className: 'label' },
             h('b', {}, x.name),
             h('small', {}, [x.handle ? `@${x.handle}` : host(x.keys[0] || ''), `${x.images.length.toLocaleString()} images`].filter(Boolean).join(' · '))));
       })));
-    window.scrollTo(0, 0);
+    if (was) setY(main, 0);
     return;
   }
-  document.title = `${s.name} · Graphics from Earth`;
-  main.className = '';
-  document.documentElement.style.setProperty('--accent', colorOf(s)); // the page takes its source's colour
-  document.documentElement.style.setProperty('--accent-ink', toneOf(s).ink);
+  main.className = 'pane';
+  delete main.dataset.home;
+  const picking = pickMode[side];
+  main.style.setProperty('--accent', colorOf(s)); // the pane takes its source's colour
+  main.style.setProperty('--accent-ink', toneOf(s).ink);
 
   const others = sources.filter((x) => x !== s);
   const mergeSelect = others.length ? h('select', {
@@ -552,7 +629,7 @@ function renderMain() {
     onchange: async (e) => {
       const into = e.target.value; e.target.value = '';
       const target = sources.find((x) => x.id === into);
-      if (target && confirm(`Merge “${s.name}” into “${target.name}”?`)) { await api(`/api/sources/${s.id}/merge`, 'POST', { into }); go(into); }
+      if (target && confirm(`Merge “${s.name}” into “${target.name}”?`)) { await api(`/api/sources/${s.id}/merge`, 'POST', { into }); go(into, side); }
     },
   }, h('option', { value: '' }, 'Merge into…'), others.map((o) => h('option', { value: o.id }, o.name))) : null;
 
@@ -572,7 +649,7 @@ function renderMain() {
     h('div', { className: 'tools' },
       h('button', { className: `btn${s.public ? ' is-public' : ''}`, title: s.public ? 'This source is included the next time you publish. Click to take it off the public site.' : 'Include this source the next time you publish the public site', onclick: () => { s.public = !s.public; renderMain(); api(`/api/sources/${s.id}`, 'PATCH', { public: s.public }); } }, s.public ? '✓ Public' : 'Make public'),
       mergeSelect,
-      h('button', { className: 'btn', onclick: async () => { if (confirm(`Delete “${s.name}” and its ${s.images.length} saved images? This cannot be undone.`)) { await api(`/api/sources/${s.id}`, 'DELETE'); go(''); } } }, 'Delete')));
+      h('button', { className: 'btn', onclick: async () => { if (confirm(`Delete “${s.name}” and its ${s.images.length} saved images? They are moved to magpie/data/trash, not erased.`)) { await api(`/api/sources/${s.id}`, 'DELETE'); go('', side); } } }, 'Delete')));
 
   const panels = h('div', { className: 'panels' },
     researchPanel(s),
@@ -600,9 +677,9 @@ function renderMain() {
       h('button', { className: `pub${s.public ? ' on' : ''}`, title: s.public ? 'This source is on the public site (after the next publish). Click to take it off.' : 'Put this source on the public site at the next publish', onclick: () => { s.public = !s.public; renderMain(); api(`/api/sources/${s.id}`, 'PATCH', { public: s.public }); } }, s.public ? '✓ Public' : 'Make public'),
       canUndo > 0 && h('button', { className: 'undo', title: 'Bring back the last thing you deleted (⌘Z)', onclick: undo }, '↩ Undo'),
       rank.size > 0 && h('button', { title: 'Forget the order you made by dragging and go back to images grouped by page', onclick: () => { if (confirm('Go back to the automatic order for this source? Your hand-made order will be forgotten.')) { s.order = []; renderMain(); api(`/api/sources/${s.id}/order`, 'PUT', { ids: [] }); } } }, 'Reset order'),
-      h('button', { className: picking === 'keep' ? 'on' : '', title: 'Click the images worth keeping; everything else can then be deleted in one go', onclick: () => { picking = picking === 'keep' ? false : 'keep'; renderMain(); } }, picking === 'keep' ? 'Picking keepers' : 'Pick keepers', picking === 'keep' && kept.length > 0 && h('i', {}, kept.length.toLocaleString())),
+      h('button', { className: picking === 'keep' ? 'on' : '', title: 'Click the images worth keeping; everything else can then be deleted in one go', onclick: () => { pickMode[side] = picking === 'keep' ? false : 'keep'; renderMain([side]); } }, picking === 'keep' ? 'Picking keepers' : 'Pick keepers', picking === 'keep' && kept.length > 0 && h('i', {}, kept.length.toLocaleString())),
       picking === 'keep' && kept.length > 0 && h('button', { className: 'prune', title: 'Delete every image that is not a keeper, queued, or the cover', onclick: () => prune(s) }, `Delete the other ${leftover.toLocaleString()}`),
-      h('button', { className: picking === 'drop' ? 'on drop' : '', title: 'Click the images to get rid of; only those are deleted', onclick: () => { picking = picking === 'drop' ? false : 'drop'; renderMain(); } }, picking === 'drop' ? 'Picking deletions' : 'Pick deletions', picking === 'drop' && dropped.length > 0 && h('i', {}, dropped.length.toLocaleString())),
+      h('button', { className: picking === 'drop' ? 'on drop' : '', title: 'Click the images to get rid of; only those are deleted', onclick: () => { pickMode[side] = picking === 'drop' ? false : 'drop'; renderMain([side]); } }, picking === 'drop' ? 'Picking deletions' : 'Pick deletions', picking === 'drop' && dropped.length > 0 && h('i', {}, dropped.length.toLocaleString())),
       picking === 'drop' && dropped.length > 0 && h('button', { className: 'prune', title: 'Delete the picked images and keep everything else', onclick: () => dropPicked(s) }, `Delete these ${dropped.length.toLocaleString()}`))) : null;
   // One section per site: every capture of the same site (its different pages, repeat visits)
   // is shown together, with the images from each page kept side by side.
@@ -638,7 +715,7 @@ function renderMain() {
         h('a', { href: out(s, b.pageUrl), target: '_blank', title: b.pageUrl }, pretty(b.pageUrl)),
         xbtn(s, b.pageUrl),
         h('span', {}, `${counts} · ${when(latest)}`),
-        bs.length === 1 && bySite.size > 1 && h('button', { className: 'quiet', title: 'This batch is someone else: move it to its own source', onclick: async () => { const r = await api(`/api/sources/${s.id}/batches/${b.id}/split`, 'POST'); if (r.sourceId) go(r.sourceId); } }, 'Not the same source')),
+        bs.length === 1 && bySite.size > 1 && h('button', { className: 'quiet', title: 'This batch is someone else: move it to its own source', onclick: async () => { const r = await api(`/api/sources/${s.id}/batches/${b.id}/split`, 'POST'); if (r.sourceId) go(r.sourceId, side); } }, 'Not the same source')),
       // By post: one tile per post, opening its slides. Every image: each slide gets its own tile.
       h('div', { className: `grid${picking ? ` picking ${picking}` : ''}` }, (view === 'all' ? groups.flatMap((g) => g.map((i, idx) => ({ g, cover: i, idx, solo: true }))) : groups.map((g) => ({ g, cover: g[0], idx: 0, solo: g.length === 1 })))
         // A hand-made order wins over the by-page grouping; anything not placed yet follows it.
@@ -689,12 +766,13 @@ function renderMain() {
   // Keep whatever the user is typing in the credit box across live refreshes.
   const prev = main.querySelector('.credit');
   if (prev && main.dataset.id === s.id && document.activeElement === prev) credit.textContent = prev.textContent;
-  const y = main.dataset.id === s.id ? window.scrollY : 0;
+  const y = main.dataset.id === s.id ? getY(main) : 0;
   main.dataset.id = s.id;
   // Images first; who they are (name, bio, links, background, credit) sits at the foot of the page,
   // one click away through the floating button.
   const theDock = dock(s, () => credit.textContent);
-  const jump = h('button', { className: 'jump', onclick: () => (atBio() ? window.scrollTo({ top: 0, behavior: 'smooth' }) : head.scrollIntoView({ behavior: 'smooth' })) });
+  const jump = h('button', { className: 'jump', onclick: () => (atBio(main) ? setY(main, 0, true) : head.scrollIntoView({ behavior: 'smooth' })) });
+  const back = h('button', { className: 'back', title: 'Close this source and show the covers on this side', onclick: () => go('', side) }, '← All');
   // The top bar opens with Bio, then a short link to each place this source lives.
   // Each collected place (IG, .COM, DRIBBBLE…) scrolls to its section further down this page.
   const sections = batches.filter(Boolean);
@@ -706,16 +784,21 @@ function renderMain() {
     used.set(el.dataset.label, n);
     return h('button', { title: `Jump to ${el.querySelector('header a')?.textContent || 'this section'}`, onclick: () => el.scrollIntoView({ behavior: 'smooth' }) }, n > 1 ? `${el.dataset.label} ${n}` : el.dataset.label);
   });
-  if (viewSwitch) viewSwitch.prepend(jump, h('nav', { className: 'tabs places' }, jumps));
-  main.replaceChildren(viewSwitch || '', ...batches.filter(Boolean), head, panels, theDock || '');
+  // Every pane opens with the same two big buttons, then Bio and the jumps within this source.
+  const bar = viewSwitch || h('div', { className: 'viewbar' });
+  bar.prepend(...paneButtons(side), viewSwitch ? jump : '', h('nav', { className: 'tabs places' }, back, jumps));
+  // Whose page this is, in large type that stays put over the top of the grid as it scrolls.
+  const bigName = h('div', { className: 'bigname', 'aria-hidden': 'true' }, h('span', {}, s.name));
+  main.replaceChildren(bar, bigName, ...batches.filter(Boolean), head, panels, theDock || '');
   layoutGrids();
-  window.scrollTo(0, y);
-  syncJump();
+  setY(main, y);
 }
 
-const atBio = () => { const hd = $('.head'); return !!hd && hd.getBoundingClientRect().top < innerHeight * 0.6; };
-function syncJump() { const b = $('.jump'); if (b) b.textContent = atBio() ? '↑ Images' : 'Bio ↓'; }
+const atBio = (main) => { const hd = main.querySelector('.head'); return !!hd && hd.getBoundingClientRect().top < innerHeight * 0.6; };
+function syncJump() { for (const main of paneEls()) { const b = main.querySelector('.jump'); if (b) b.textContent = atBio(main) ? '↑ Images' : 'Bio ↓'; } }
 addEventListener('scroll', syncJump, { passive: true });
+for (const main of paneEls()) main.addEventListener('scroll', syncJump, { passive: true });
+phone.addEventListener('change', () => render());
 
 // The buttons that act on one image; shared by the grid and the lightbox.
 function imageTools(s, i, { withDelete = true, withQueue = false } = {}) {
@@ -725,7 +808,7 @@ function imageTools(s, i, { withDelete = true, withQueue = false } = {}) {
   const src = i.postUrl || s.batches.find((b) => b.id === i.batchId)?.pageUrl || '';
   return [
     withQueue && h('button', { className: pos >= 0 ? 'on' : '', onclick: () => toggleQueued(s, i.id) }, pos >= 0 ? `✓ In queue, no. ${pos + 1}` : '+ Add to queue'),
-    withQueue && picking === 'keep' && h('button', { className: keepOf(s).includes(i.id) ? 'kept' : '', title: 'Mark as a keeper (K)', onclick: () => toggleKeep(s, i.id) }, keepOf(s).includes(i.id) ? '✓ Keeper' : 'Keep'),
+    withQueue && pickMode.includes('keep') && h('button', { className: keepOf(s).includes(i.id) ? 'kept' : '', title: 'Mark as a keeper (K)', onclick: () => toggleKeep(s, i.id) }, keepOf(s).includes(i.id) ? '✓ Keeper' : 'Keep'),
     h('button', { onclick: () => copyImage(url) }, 'Copy'),
     h('a', { href: url, download: `${(s.handle || s.name).replace(/[^\w.-]+/g, '-')}-${i.file}` }, 'Save'),
     src && h('a', { className: 'src-link', href: out(s, src), target: '_blank', title: `Open the page this came from: ${src}` }, 'Source'),
@@ -796,10 +879,10 @@ addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeLightbox();
   if (e.key === 'ArrowLeft') stepLightbox(-1);
   if (e.key === 'ArrowRight') stepLightbox(1);
-  if (picking === 'keep' && (e.key === 'k' || e.key === 'K')) { const s = sources.find((x) => x.id === lb.sid); if (s) toggleKeep(s, lb.ids[lb.idx]); }
+  if (pickMode.includes('keep') && (e.key === 'k' || e.key === 'K')) { const s = sources.find((x) => x.id === lb.sid); if (s) toggleKeep(s, lb.ids[lb.idx]); }
 });
 
-function render() { renderSidebar(); renderMain(); renderLightbox(); }
+function render() { wasExpanded = applyExpanded(); renderSidebar(); renderMain(); renderLightbox(); }
 
 async function load() {
   // Don't yank the page out from under an edit in progress.
@@ -819,11 +902,49 @@ async function load() {
 }
 
 // On a phone the title is the dropdown: tapping it opens and closes the list instead of going home.
-const phone = matchMedia('(max-width: 820px)');
 $('#sidebar header').addEventListener('click', (e) => { if (phone.matches) { e.preventDefault(); $('#sidebar').classList.toggle('open'); } });
 $('#sources').addEventListener('click', () => $('#sidebar').classList.remove('open')); // picking one closes it
 addEventListener('hashchange', () => $('#sidebar').classList.remove('open'));
-addEventListener('hashchange', render);
+// Only the side whose source changed is redrawn; the other is left exactly as it was.
+// ---------- sliding the list ----------
+// Either edge of the list is a handle. Dragging it slides the list across the window, one side
+// growing as the other shrinks; pushed up against a window edge, the far side takes everything.
+for (const edge of document.querySelectorAll('#sidebar .edge')) {
+  edge.addEventListener('pointerdown', (e) => {
+    if (phone.matches || e.button) return;
+    e.preventDefault();
+    try { edge.setPointerCapture(e.pointerId); } catch {}
+    const bar = $('#sidebar'), W = bar.offsetWidth;
+    const grab = e.clientX - bar.getBoundingClientRect().left; // where on the list it was caught
+    let L = bar.getBoundingClientRect().left, raf = 0, moved = false;
+    const place = () => { raf = 0; document.body.style.gridTemplateColumns = `${L}px var(--side) minmax(0, 1fr)`; layoutGrids(); };
+    const move = (ev) => {
+      if (!moved) { moved = true; document.body.classList.remove('x0', 'x1'); document.body.classList.add('sliding'); edge.classList.add('live'); }
+      L = Math.max(0, Math.min(innerWidth - W, ev.clientX - grab));
+      if (!raf) raf = requestAnimationFrame(place);
+    };
+    const up = () => {
+      removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up);
+      cancelAnimationFrame(raf);
+      document.body.classList.remove('sliding'); edge.classList.remove('live');
+      if (!moved) return;
+      const room = innerWidth - W, SNAP = 96;
+      const to = L < SNAP ? 1 : room - L < SNAP ? 0 : null;
+      if (to == null) { try { localStorage.setItem(SPLIT_KEY, String(L / room)); } catch {} }
+      if (expanded() === to) { applyExpanded(); renderMain(); } else setExpanded(to);
+    };
+    addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+  });
+}
+
+let wasExpanded = null;
+addEventListener('hashchange', () => {
+  const x = applyExpanded();
+  renderSidebar();
+  // Expanding or collapsing changes every pane's width, so both are laid out afresh.
+  if (x !== wasExpanded) { wasExpanded = x; renderMain(); return; }
+  renderMain([0, 1].filter((side) => (paneEls()[side].dataset.id || null) !== (idOn(side) || null)));
+});
 if (!STATIC) {
   $('#publish').addEventListener('click', async () => {
     status('Publishing…');
