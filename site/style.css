@@ -211,16 +211,22 @@ select.btn { appearance: none; max-width: 150px; }
 .tile .chk.keep.on i { background: #000; border-color: #000; color: var(--lime); }
 .tile .chk.dock-chk.on i { background: #fff; border-color: #fff; color: var(--accent); }
 
-.dock { position: sticky; bottom: 0; z-index: 5; margin-top: 0; min-height: var(--u); display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; padding: 2px 12px 2px 18px; background: var(--block-2); box-shadow: 0 12px 48px #000, 0 0 0 2px #000; }
-.dock-head b { display: block; font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }
-.dock-head span { color: var(--mute); font-size: 12.5px; }
-.dock-strip { flex: 1 1 240px; min-width: 0; display: flex; gap: 2px; overflow-x: auto; padding: 4px 2px; scrollbar-width: thin; }
-.dock-item { position: relative; flex: 0 0 52px; height: 52px; background: var(--block-3) center/cover; cursor: grab; }
-.dock-item .pos { position: absolute; left: 0; bottom: 0; background: #000; color: #fff; padding: 0 5px; font-size: 10px; font-weight: 700; line-height: 15px; }
-.dock-item button { position: absolute; top: 0; right: 0; width: 18px; height: 18px; border-radius: 0; border: 0; padding: 0; background: var(--accent); color: #fff; font-size: 10px; line-height: 1; opacity: 0; }
+/* The dock sits on the page's own black, outside the grid: the content above ends in rounded
+   corners, as if it were a window onto a surface underneath. */
+.dock { position: sticky; bottom: 0; z-index: 5; margin: 0 -1px; padding: 10px 14px 14px; background: #000; display: flex; flex-direction: column; gap: 8px; }
+.dock::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 16px; pointer-events: none;
+  background: radial-gradient(circle at 100% 0, transparent 15.5px, #000 16px) left / 16px 16px no-repeat, radial-gradient(circle at 0 0, transparent 15.5px, #000 16px) right / 16px 16px no-repeat; }
+.dock-head { display: flex; align-items: baseline; gap: 8px; font-size: 12px; color: var(--mute); }
+.dock-head b { color: var(--lime); font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+.dock-acts { margin-left: auto; display: flex; gap: 2px; }
+.dock-acts button { border: 0; background: none; color: var(--mute); font: inherit; font-size: 12px; padding: 3px 9px; border-radius: 999px; cursor: pointer; }
+.dock-acts button:hover { background: var(--block-2); color: var(--ink); }
+.dock-strip { display: flex; flex-wrap: wrap; gap: 6px; max-height: 34vh; overflow-y: auto; scrollbar-width: thin; }
+.dock-item { position: relative; flex: 0 0 auto; height: 96px; max-width: 220px; background: var(--block-2); cursor: grab; }
+.dock-item img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.dock-item .pos { position: absolute; left: 5px; bottom: 5px; min-width: 18px; text-align: center; background: #000; color: #fff; padding: 0 5px; border-radius: 9px; font-size: 10px; font-weight: 700; line-height: 18px; }
+.dock-item button { position: absolute; top: 5px; right: 5px; width: 22px; height: 22px; border-radius: 50%; border: 0; padding: 0; background: #000; color: #fff; font-size: 11px; line-height: 1; opacity: 0; cursor: pointer; }
 .dock-item:hover button, .dock-item button:focus-visible { opacity: 1; }
-.dock-acts { display: flex; gap: 2px; align-items: center; }
-.dock .quiet { margin: 0 8px 0 14px; }
 
 /* Extract buttons beside links */
 .xbtn { margin-left: 8px; padding: 0; border: 0; background: none; color: var(--mute); font: inherit; font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; cursor: pointer; vertical-align: baseline; white-space: nowrap; }
@@ -304,7 +310,8 @@ html.static #stale, html.static #count, html.static .lb-queue { display: none !i
    its first row and the bottom of its last are rounded. */
 .tile, .card, .lb-fig img, .avatar { border-radius: var(--r); }
 .card { overflow: hidden; }
-.dock-item, .lb-thumb { border-radius: 6px; overflow: hidden; }
+.dock-item { border-radius: var(--r); overflow: hidden; }
+.lb-thumb { border-radius: 6px; overflow: hidden; }
 .src:nth-child(2) { border-top-left-radius: var(--r); border-top-right-radius: var(--r); } /* the first child is the phone-only home row */
 @media (max-width: 820px) { .src:nth-child(2) { border-radius: 0; } }
 .src:last-child { border-bottom-left-radius: var(--r); border-bottom-right-radius: var(--r); }

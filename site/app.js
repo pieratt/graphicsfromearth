@@ -50,14 +50,9 @@ function toneOf(s) {
 }
 const colorOf = (s) => toneOf(s).color;
 const paint = (s) => { const t = toneOf(s); return `--c:${t.color};--t:${t.ink}`; };
-// Featured images are shown at double width; the rest of the grid flows around them.
-const featuredOf = (s) => (s.featured || []).filter((id) => s.images.some((i) => i.id === id));
-function toggleFeatured(s, id) {
-  const f = featuredOf(s);
-  s.featured = f.includes(id) ? f.filter((x) => x !== id) : [...f, id];
-  renderMain(); renderLightbox();
-  api(`/api/sources/${s.id}/featured`, 'PUT', { ids: s.featured });
-}
+// Docked images are the featured ones: shown at double width, with the rest of the grid flowing
+// around them. The public site gets the same list as "featured".
+const featuredOf = (s) => ((STATIC ? s.featured : s.queue) || []).filter((id) => s.images.some((i) => i.id === id));
 
 // ---------- Instagram ----------
 // The dock as one Instagram post. Nothing is posted from here until "Post now" is pressed on
@@ -359,7 +354,7 @@ async function prune(s) {
 }
 
 // ---------- posting queue ----------
-const QUEUE_MAX = 20; // images X accepts in one post
+const QUEUE_MAX = 60; // the dock: shown at double width; a post takes the first 20
 const queueOf = (s) => (s.queue || []).filter((id) => s.images.some((i) => i.id === id));
 
 function setQueue(s, ids) {
@@ -371,7 +366,7 @@ function setQueue(s, ids) {
 function toggleQueued(s, id) {
   const q = queueOf(s);
   if (q.includes(id)) return setQueue(s, q.filter((x) => x !== id));
-  if (q.length >= QUEUE_MAX) return toast(`The queue is full: ${QUEUE_MAX} images is the most one post takes`);
+  if (q.length >= QUEUE_MAX) return toast(`The dock is full: it holds ${QUEUE_MAX} images`);
   setQueue(s, [...q, id]);
 }
 
@@ -386,12 +381,18 @@ function dock(s, getCredit) {
   if (!q.length) return null;
   const n = q.length;
   return h('div', { className: 'dock' },
-    h('div', { className: 'dock-head' }, h('b', {}, 'Queue'), h('span', {}, `${n} of ${QUEUE_MAX}`)),
+    h('div', { className: 'dock-head' },
+      h('b', {}, 'Dock'), h('span', {}, `${n} of ${QUEUE_MAX}`),
+      h('span', { className: 'dock-acts' },
+        h('button', { title: 'Copy the docked images, to paste into a post', onclick: () => copyQueue(s) }, `Copy ${n} image${n === 1 ? '' : 's'}`),
+        h('button', { onclick: () => copyText(getCredit(), 'Credit copied') }, 'Copy credit'),
+        h('button', { title: 'See exactly what would be posted, then confirm', onclick: () => openInstagram(s) }, 'Post to Instagram'),
+        h('button', { title: 'Take everything out of the dock', onclick: () => setQueue(s, []) }, 'Clear'))),
     h('div', { className: 'dock-strip' }, q.map((id, idx) => {
       const img = s.images.find((i) => i.id === id);
       return h('div', {
         className: 'dock-item', draggable: true, title: 'Drag to reorder',
-        style: cssUrl(imgUrl(s, img.file)),
+        style: `aspect-ratio:${img.w || 1}/${img.h || 1}`,
         ondragstart: (e) => { dragFrom = idx; e.dataTransfer.effectAllowed = 'move'; },
         ondragover: (e) => { e.preventDefault(); },
         ondrop: (e) => {
@@ -402,14 +403,10 @@ function dock(s, getCredit) {
           dragFrom = null;
           setQueue(s, next);
         },
-      }, h('span', { className: 'pos' }, String(idx + 1)),
-        h('button', { title: 'Take out of the queue', onclick: () => toggleQueued(s, id) }, '✕'));
-    })),
-    h('div', { className: 'dock-acts' },
-      h('button', { className: 'btn primary', onclick: () => copyQueue(s) }, `Copy ${n} image${n === 1 ? '' : 's'}`),
-      h('button', { className: 'btn', onclick: () => copyText(getCredit(), 'Credit copied') }, 'Copy credit'),
-      h('button', { className: 'btn', title: 'See exactly what would be posted, then confirm', onclick: () => openInstagram(s) }, 'Post to Instagram'),
-      h('button', { className: 'quiet', onclick: () => setQueue(s, []) }, 'Clear')));
+      }, h('img', { src: imgUrl(s, img.file), alt: '', loading: 'lazy', draggable: false }),
+        h('span', { className: 'pos' }, String(idx + 1)),
+        h('button', { title: 'Take out of the dock', onclick: () => toggleQueued(s, id) }, '✕'));
+    })));
 }
 
 // Hovering a card on the front page flips through that source's images in random order.
@@ -680,7 +677,7 @@ function renderMain() {
           picking === 'drop'
             ? h('button', { className: `chk keep drop${isDropped ? ' on' : ''}`, title: isDropped ? 'Picked for deletion. Click to un-pick.' : 'Pick this for deletion', onclick: pick }, h('i', {}, isDropped ? '✕' : ''), 'Delete')
             : h('button', { className: `chk keep${isKept ? ' on' : ''}`, title: isKept ? 'Picked as a keeper. Click to un-pick.' : 'Pick this as a keeper', onclick: pick }, h('i', {}, isKept ? '✓' : ''), 'Keep'),
-          h('button', { className: `big dock-chk${coverQueued ? ' on' : ''}`, 'aria-label': 'Dock', title: coverQueued ? `In the dock, no. ${queue.indexOf(cover.id) + 1}. Click to take it out.` : 'Add this image to the dock', onclick: () => toggleQueued(s, cover.id) }, h('i', {}, coverQueued ? '✓' : '')),
+          h('button', { className: `big dock-chk${coverQueued ? ' on' : ''}`, 'aria-label': 'Dock', title: coverQueued ? `Docked, no. ${queue.indexOf(cover.id) + 1}: featured at double width. Click to take it out.` : 'Dock this image: feature it at double width and line it up for posting', onclick: () => toggleQueued(s, cover.id) }, h('i', {}, coverQueued ? '✓' : '')),
           solo && h('button', { className: 'big xdel', 'aria-label': 'Delete', title: 'Delete this image (⌘Z brings it back)', onclick: () => deleteImage(s, cover.id) }, '✕'),
           h('img', { src: isFeatured ? imgUrl(s, cover.file) : url, alt: cover.alt, loading: 'lazy', draggable: false, onload: (!cover.w || !cover.h) ? (e) => { const t = e.target.parentElement; t.dataset.w = e.target.naturalWidth; t.dataset.h = e.target.naturalHeight; layoutGrids(); } : null,
              title: stacked ? `Open all ${g.length} images from this post` : '', onclick: () => (picking ? pick() : openLightbox(s, ids, idx)) }),
@@ -733,7 +730,6 @@ function imageTools(s, i, { withDelete = true, withQueue = false } = {}) {
     h('a', { href: url, download: `${(s.handle || s.name).replace(/[^\w.-]+/g, '-')}-${i.file}` }, 'Save'),
     src && h('a', { className: 'src-link', href: out(s, src), target: '_blank', title: `Open the page this came from: ${src}` }, 'Source'),
     h('button', { className: s.cover === i.id ? 'on' : '', title: s.cover === i.id ? 'This is the cover for this source. Click to go back to the automatic one.' : 'Use this image as the cover for this source', onclick: () => setCover(s, i.id) }, 'Cover'),
-    h('button', { className: featuredOf(s).includes(i.id) ? 'on' : '', title: featuredOf(s).includes(i.id) ? 'Featured: shown at double width. Click to make it normal size again.' : 'Feature this image: show it at double width in the grid', onclick: () => toggleFeatured(s, i.id) }, 'Feature'),
     withDelete && h('button', { className: 'del', title: 'Delete this image (⌘Z brings it back)', onclick: () => deleteImage(s, i.id) }, '✕'),
   ];
 }
