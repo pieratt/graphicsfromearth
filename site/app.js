@@ -51,15 +51,17 @@ function applyExpanded() {
   document.body.style.gridTemplateColumns = x == null && !phone.matches && Math.abs(f - 0.5) > 0.004 ? `minmax(0, ${f}fr) var(--side) minmax(0, ${1 - f}fr)` : '';
   return x;
 }
-// The two big buttons at the top of every pane. ✕ puts this side away, so the other fills the
-// window; Expand does the opposite; on a side that already fills the window it reads Collapse.
+// ✕ closes whatever this side has open and goes back to the resting layout: two sides with the
+// list between them. It never hands the window to the other side, so pressing it twice cannot
+// swap one full-width side for the other.
+const closePane = (side) => { const p = params(); p.delete(KEYS[side]); p.delete('x'); location.hash = p.toString(); };
+// The one big button at the top of a pane. ✕ shows only where there is something to close: a
+// source that is open here, or a side that fills the window. A side is given the whole window by
+// dragging the list to the far edge, so there is no button for that.
 function paneButtons(side) {
-  const isWide = expanded() === side;
-  return [
-    h('button', { className: 'hide', title: 'Hide this side: the other one takes the whole window', 'aria-label': 'Hide this side', onclick: () => setExpanded(1 - side) }, '✕'),
-    h('button', { className: `grow${isWide ? ' on' : ''}`, title: isWide ? 'Back to two sides, with the list between them' : 'Give this side the whole window', onclick: () => setExpanded(isWide ? null : side) },
-      isWide ? (side ? '→ Collapse' : 'Collapse ←') : (side ? '← Expand' : 'Expand →')),
-  ];
+  const isWide = expanded() === side, open = !!idOn(side);
+  if (!open && !isWide) return [];
+  return [h('button', { className: 'hide', title: open ? 'Close this and go back to all sources' : 'Back to two sides, with the list between them', 'aria-label': 'Close', onclick: () => closePane(side) }, '✕')];
 }
 const hashFor = (side, id) => { const p = params(); if (id) p.set(KEYS[side], id); else p.delete(KEYS[side]); return `#${p}`; };
 const go = (id, side = 0) => { location.hash = hashFor(side, id).slice(1); };
@@ -478,8 +480,9 @@ function startShuffle(card, s, cover) {
 
 // ---------- sidebar ----------
 function renderSidebar() {
-  const open = [idOn(0), idOn(1)];
   const wide = expanded(); // with one side expanded, a whole row opens on that side
+  // A side that is put away keeps its source, but the list only marks what is on screen.
+  const open = [0, 1].map((side) => (wide == null || wide === side ? idOn(side) : null));
   const q = filter.toLowerCase();
   const list = sources.filter((s) => !q || `${s.name} ${s.handle} ${s.bio} ${s.keys.join(' ')}`.toLowerCase().includes(q));
   $('#count').textContent = sources.length ? String(sources.length) : '';
@@ -570,7 +573,8 @@ function researchPanel(s) {
 // ---------- source view ----------
 function renderMain(sides = [0, 1]) {
   const shown = [0, 1].map((side) => sources.find((x) => x.id === idOn(side)));
-  const lead = shown[0] || shown[1];
+  const wide = expanded();
+  const lead = wide == null ? shown[0] || shown[1] : shown[wide]; // a side that is put away does not name the page
   document.title = lead ? `${lead.name} · Graphics from Earth` : 'Graphics from Earth';
   // The lightbox and other overlays take the colour of the first open source.
   for (const [k, v] of [['--accent', lead && colorOf(lead)], ['--accent-ink', lead && toneOf(lead).ink]]) v ? document.documentElement.style.setProperty(k, v) : document.documentElement.style.removeProperty(k);
@@ -586,8 +590,8 @@ function renderPane(main, side, s) {
     const was = main.dataset.id;
     delete main.dataset.id;
     if (!sources.length) delete main.dataset.home;
-    main.className = 'pane';
     if (!sources.length) {
+      main.className = 'pane';
       main.replaceChildren(h('div', { className: 'empty' },
         h('h2', {}, 'See it. Love it. Keep it.'),
         !STATIC && h('ol', {},
@@ -602,8 +606,10 @@ function renderPane(main, side, s) {
     if (main.dataset.home === sig) return;
     main.dataset.home = sig;
     main.className = 'pane is-home';
+    // The covers run to the top of the window; a bar appears only when there is a ✕ to put in it.
+    const close = paneButtons(side);
     main.replaceChildren(
-      h('div', { className: 'viewbar home-bar' }, ...paneButtons(side), h('span', { className: 'bar-title' }, 'All sources')),
+      ...(close.length ? [h('div', { className: 'viewbar home-bar' }, ...close)] : []),
       // The covers are dealt out between the two sides, always the same way, so what one side
       // does never changes the other.
       h('div', { className: 'home' }, sources.filter((_, n) => phone.matches || expanded() === side || n % 2 === side).map((x) => {
@@ -930,11 +936,15 @@ for (const edge of document.querySelectorAll('#sidebar .edge')) {
       if (!moved) return;
       const room = innerWidth - W, SNAP = 96;
       const to = L < SNAP ? 1 : room - L < SNAP ? 0 : null;
-      if (to == null) { try { localStorage.setItem(SPLIT_KEY, String(L / room)); } catch {} }
+      // Let go near the middle and it settles exactly there, so the even split is easy to get back.
+      const f = Math.abs(L - room / 2) < 40 ? 0.5 : L / room;
+      if (to == null) { try { localStorage.setItem(SPLIT_KEY, String(f)); } catch {} }
       if (expanded() === to) { applyExpanded(); renderMain(); } else setExpanded(to);
     };
     addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
   });
+  // A double click on either edge puts the list back in the middle.
+  edge.addEventListener('dblclick', () => { if (phone.matches) return; try { localStorage.removeItem(SPLIT_KEY); } catch {} if (expanded() == null) { applyExpanded(); renderMain(); } else setExpanded(null); });
 }
 
 let wasExpanded = null;
