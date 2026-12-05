@@ -72,15 +72,16 @@ h1 a { flex: 1; text-decoration: none; display: flex; align-items: center; gap: 
   .pane { height: 100vh; overflow-y: auto; scrollbar-width: none; }
   /* The list is only as tall as its rows; it is clipped to rounded corners, and when it outgrows
      the window it scrolls under a slim marker of our own instead of the system scrollbar. */
-  #sources { flex: 0 1 auto; margin: 0 0 1px; padding: 0; border-radius: var(--r); scrollbar-width: none; }
+  #sources { order: 2; flex: 0 1 auto; margin: 1px 0 0; padding: 0; border-radius: var(--r); scrollbar-width: none; }
   #navthumb { position: absolute; right: 3px; width: 4px; border-radius: 2px; background: rgba(0, 0, 0, .5); pointer-events: none; z-index: 2; }
-  /* The title has a block of black to itself at the foot of the list, always in the same place;
-     a list too long for the window scrolls away behind it. */
-  #sidebar header { order: 2; flex: 1 0 calc(var(--u) * 3); height: auto; } /* takes whatever room the list leaves */
+  /* The title has a block of black to itself above the list, and the list sits at the foot of
+     the window. The block gives up its height as the list grows; once it is as small as it gets,
+     the list scrolls in the room that is left. */
+  #sidebar header { order: 1; flex: 1 0 calc(var(--u) * 2.5); height: auto; } /* above the list: takes whatever room the list leaves, down to this least height */
   #sidebar h1 { font-size: 22px; line-height: 1; }
   #sidebar h1 a { flex-direction: column; justify-content: center; gap: 12px; padding: 0; text-align: center; }
   #sidebar .logo { width: 56px; height: 56px; margin: 0; }
-  #sidebar #publish { order: 3; align-self: stretch; height: 26px; margin: 1px 0; padding: 0; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
+  #sidebar #publish { order: 0; align-self: stretch; height: 26px; margin: 0 0 1px; padding: 0; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
   /* A pane is half the window, so its top bar scrolls sideways rather than spilling out. */
   .pane .viewbar { overflow-x: auto; scrollbar-width: none; }
   .pane .viewbar > * { flex: none; }
@@ -467,8 +468,8 @@ html.static .tabs .pub { display: none; }
 .src .half.full { left: 0; width: 100%; }
 .src .half.full::after { display: none; }
 /* Expand / Collapse: a full-height block in the top bar, next to Bio. */
-.viewbar .hide { flex: none; align-self: stretch; width: var(--u); border: 0; background: var(--block-3); color: var(--ink); font-size: 26px; font-weight: 700; line-height: 1; }
-.viewbar .grow { flex: none; align-self: stretch; min-width: 132px; padding: 0 22px; border: 0; background: var(--block-2); color: var(--ink); font-size: 17px; font-weight: 700; letter-spacing: -0.02em; white-space: nowrap; }
+.viewbar .hide { flex: none; align-self: stretch; width: var(--u); border: 0; background: none; color: var(--ink); font-size: 26px; font-weight: 700; line-height: 1; }
+.viewbar .grow { flex: none; align-self: stretch; min-width: 132px; padding: 0 22px; border: 0; background: none; color: var(--ink); font-size: 17px; font-weight: 700; letter-spacing: -0.02em; white-space: nowrap; }
 .viewbar .hide:hover, .viewbar .grow:hover, .viewbar .grow.on { background: var(--lime); color: #000; }
 .home-bar .bar-title { padding: 0 18px; color: var(--mute); }
 @media (max-width: 820px) { .viewbar .hide, .viewbar .grow, .home-bar { display: none; } }
@@ -489,3 +490,21 @@ html.static .tabs .pub { display: none; }
 .pane { container-type: inline-size; }
 .bigname { position: sticky; top: var(--u); z-index: 3; height: 0; pointer-events: none; mix-blend-mode: difference; }
 .bigname span { display: block; padding: 14px 18px 0; color: #fff; font-size: clamp(40px, 12cqw, 132px); font-weight: 700; letter-spacing: -0.05em; line-height: .88; text-wrap: balance; }
+
+/* The strip along the top of the window is one black from edge to edge: both panes' bars and the
+   list's column between them. */
+.pane > .viewbar { background: #000; }
+.bigname + .batch { margin-top: 0; }
+/* The right-hand pane is the left one in a mirror: its ✕ is at the far right, and its controls
+   step in towards the list from there, as the left pane's do from the far left. */
+@media (min-width: 821px) {
+  #main2 > .viewbar, #main2 > .viewbar .tabs { flex-direction: row-reverse; }
+  #main2 > .viewbar .tabs.pick { margin-left: 0; margin-right: auto; }
+  #main2 .bigname span { text-align: right; }
+}
+/* The covers mirror too: each side fills from the list outwards, so a short last row sits against
+   the list on both sides (right-aligned on the left pane, left-aligned on the right). */
+@media (min-width: 821px) {
+  #main .home { direction: rtl; }
+  #main .home .card { direction: ltr; }
+}

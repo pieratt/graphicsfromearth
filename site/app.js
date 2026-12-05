@@ -772,7 +772,7 @@ function renderPane(main, side, s) {
   // one click away through the floating button.
   const theDock = dock(s, () => credit.textContent);
   const jump = h('button', { className: 'jump', onclick: () => (atBio(main) ? setY(main, 0, true) : head.scrollIntoView({ behavior: 'smooth' })) });
-  const back = h('button', { className: 'back', title: 'Close this source and show the covers on this side', onclick: () => go('', side) }, '← All');
+  const back = h('button', { className: 'back', title: 'Close this source and show the covers on this side', onclick: () => go('', side) }, side && !phone.matches ? 'All →' : '← All');
   // The top bar opens with Bio, then a short link to each place this source lives.
   // Each collected place (IG, .COM, DRIBBBLE…) scrolls to its section further down this page.
   const sections = batches.filter(Boolean);
