@@ -49,20 +49,31 @@ function applyExpanded() {
   document.body.classList.toggle('x1', x === 1);
   const f = splitNow();
   document.body.style.gridTemplateColumns = x == null && !phone.matches && Math.abs(f - 0.5) > 0.004 ? `minmax(0, ${f}fr) var(--side) minmax(0, ${1 - f}fr)` : '';
+  syncTucks();
   return x;
 }
 // ✕ closes whatever this side has open and goes back to the resting layout: two sides with the
 // list between them. It never hands the window to the other side, so pressing it twice cannot
 // swap one full-width side for the other.
 const closePane = (side) => { const p = params(); p.delete(KEYS[side]); p.delete('x'); location.hash = p.toString(); };
-// The one big button at the top of a pane. ✕ shows only where there is something to close: a
-// source that is open here, or a side that fills the window. A side is given the whole window by
-// dragging the list to the far edge, so there is no button for that.
+// The big buttons at the top of a pane. ✕ shows only where there is something to close: a source
+// that is open here, or a side that fills the window. Expand shows on an open source in the
+// two-sided layout; a side that is put away comes back from its strip at the window edge.
 function paneButtons(side) {
   const isWide = expanded() === side, open = !!idOn(side);
-  if (!open && !isWide) return [];
-  return [h('button', { className: 'hide', title: open ? 'Close this and go back to all sources' : 'Back to two sides, with the list between them', 'aria-label': 'Close', onclick: () => closePane(side) }, '✕')];
+  return [
+    (open || isWide) && h('button', { className: 'hide', title: open ? 'Close this and go back to all sources' : 'Back to two sides, with the list between them', 'aria-label': 'Close', onclick: () => closePane(side) }, '✕'),
+    open && h('button', { className: 'grow', title: isWide ? 'Back to two sides, with the list between them' : 'Give this side the whole window', onclick: () => setExpanded(isWide ? null : side) },
+      isWide ? (side ? '→ Collapse' : 'Collapse ←') : (side ? '← Expand' : 'Expand →')),
+  ].filter(Boolean);
 }
+// The strip a put-away side leaves at the window edge, labelled Show panel.
+function syncTucks() {
+  for (const b of document.querySelectorAll('.tuck')) {
+    b.replaceChildren(h('span', {}, 'Show panel'));
+  }
+}
+for (const b of document.querySelectorAll('.tuck')) b.addEventListener('click', () => setExpanded(null));
 const hashFor = (side, id) => { const p = params(); if (id) p.set(KEYS[side], id); else p.delete(KEYS[side]); return `#${p}`; };
 const go = (id, side = 0) => { location.hash = hashFor(side, id).slice(1); };
 const paneEls = () => [$('#main'), $('#main2')];
@@ -677,8 +688,10 @@ function renderPane(main, side, s) {
   const dropped = dropOf(s);
   const safe = safeIds(s);
   const leftover = s.images.filter((i) => !safe.has(i.id)).length;
-  const viewSwitch = s.images.length ? h('div', { className: 'viewbar' },
-    mixed && h('nav', { className: 'tabs types' }, tab('all', 'All', s.images.length), tab('images', 'Images', nImages), tab('shots', 'Full pages', nShots)),
+  const typeTabs = mixed && h('nav', { className: 'tabs types' }, tab('all', 'All', s.images.length), tab('images', 'Images', nImages), tab('shots', 'Full pages', nShots));
+  // Everything only the owner can do sits in one strip at the foot of the page, so the top of every
+  // view looks exactly as a visitor to the public site sees it.
+  const admin = !STATIC && s.images.length ? h('div', { className: 'viewbar adminbar' },
     h('nav', { className: 'tabs pick' },
       h('button', { className: `pub${s.public ? ' on' : ''}`, title: s.public ? 'This source is on the public site (after the next publish). Click to take it off.' : 'Put this source on the public site at the next publish', onclick: () => { s.public = !s.public; renderMain(); api(`/api/sources/${s.id}`, 'PATCH', { public: s.public }); } }, s.public ? '✓ Public' : 'Make public'),
       canUndo > 0 && h('button', { className: 'undo', title: 'Bring back the last thing you deleted (⌘Z)', onclick: undo }, '↩ Undo'),
@@ -777,7 +790,6 @@ function renderPane(main, side, s) {
   // Images first; who they are (name, bio, links, background, credit) sits at the foot of the page,
   // one click away through the floating button.
   const theDock = dock(s, () => credit.textContent);
-  const jump = h('button', { className: 'jump', onclick: () => (atBio(main) ? setY(main, 0, true) : head.scrollIntoView({ behavior: 'smooth' })) });
   const back = h('button', { className: 'back', title: 'Close this source and show the covers on this side', onclick: () => go('', side) }, side && !phone.matches ? 'All →' : '← All');
   // The top bar opens with Bio, then a short link to each place this source lives.
   // Each collected place (IG, .COM, DRIBBBLE…) scrolls to its section further down this page.
@@ -790,12 +802,11 @@ function renderPane(main, side, s) {
     used.set(el.dataset.label, n);
     return h('button', { title: `Jump to ${el.querySelector('header a')?.textContent || 'this section'}`, onclick: () => el.scrollIntoView({ behavior: 'smooth' }) }, n > 1 ? `${el.dataset.label} ${n}` : el.dataset.label);
   });
-  // Every pane opens with the same two big buttons, then Bio and the jumps within this source.
-  const bar = viewSwitch || h('div', { className: 'viewbar' });
-  bar.prepend(...paneButtons(side), viewSwitch ? jump : '', h('nav', { className: 'tabs places' }, back, jumps));
+  // Every pane opens with ✕ and Expand, then the way back and the jumps within this source.
+  const bar = h('div', { className: 'viewbar' }, ...paneButtons(side), h('nav', { className: 'tabs places' }, back, jumps), typeTabs || '');
   // Whose page this is, in large type that stays put over the top of the grid as it scrolls.
   const bigName = h('div', { className: 'bigname', 'aria-hidden': 'true' }, h('span', {}, s.name));
-  main.replaceChildren(bar, bigName, ...batches.filter(Boolean), head, panels, theDock || '');
+  main.replaceChildren(bar, bigName, ...batches.filter(Boolean), admin || '', head, panels, theDock || '');
   layoutGrids();
   setY(main, y);
 }
